@@ -24,6 +24,7 @@ export const integrationsConfig = registerAs('integrations', () => {
       serviceTimeoutMs: env.AI_SERVICE_TIMEOUT_MS,
     },
     email: { provider: env.EMAIL_PROVIDER, from: env.EMAIL_FROM, resendApiKey: env.RESEND_API_KEY },
+    push: { provider: env.PUSH_PROVIDER, serviceAccount: env.FCM_SERVICE_ACCOUNT },
     sms: { provider: env.SMS_PROVIDER },
     payment: { provider: env.PAYMENT_PROVIDER },
     auth: {

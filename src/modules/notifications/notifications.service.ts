@@ -7,9 +7,20 @@ import type { PortalKey, UserRole } from '../../contracts/user.js';
 import { PrismaService } from '../../database/prisma/prisma.service.js';
 import { QUEUE_NAMES } from '../../infrastructure/queues/queue.constants.js';
 import type { EmailMessage } from '../../integrations/email/email.module.js';
-import { RecordStoreService } from '../records/record-store.service.js';
+import { createHash } from 'node:crypto';
+import { PushService } from '../../integrations/push/push.service.js';
+import { RecordStoreService, type Entity } from '../records/record-store.service.js';
 
 const NOTIFICATIONS = { collection: 'notifications', scope: '' };
+const PUSH_TOKENS = { collection: 'pushTokens', scope: '' };
+
+interface PushToken {
+  id: string;
+  userId: string;
+  token: string;
+  platform: string;
+  updatedAt: string;
+}
 
 export type NotificationInput = Omit<
   AppNotification,
@@ -28,7 +39,42 @@ export class NotificationsService {
     private readonly prisma: PrismaService,
     private readonly store: RecordStoreService,
     @InjectQueue(QUEUE_NAMES.EMAIL_NOTIFICATIONS) private readonly emailQueue: Queue<EmailMessage>,
+    private readonly pushService: PushService,
   ) {}
+
+  private static tokenId(token: string) {
+    return createHash('sha256').update(token).digest('hex').slice(0, 40);
+  }
+
+  /** Remembers a phone's FCM token for the signed-in user (one row per token). */
+  async registerDevice(userId: string, token: string, platform: string) {
+    const row: PushToken = { id: NotificationsService.tokenId(token), userId, token, platform, updatedAt: new Date().toISOString() };
+    await this.store.upsert(PUSH_TOKENS, row as PushToken & Entity, { ownerField: 'userId' });
+    return { registered: true, push: this.pushService.enabled };
+  }
+
+  async unregisterDevice(userId: string, token: string) {
+    const id = NotificationsService.tokenId(token);
+    const row = await this.store.find<PushToken & Entity>(PUSH_TOKENS, id);
+    if (row && row.userId === userId) await this.store.remove(PUSH_TOKENS, [id]);
+  }
+
+  /** Phone push for the users' devices (best effort; dead tokens are removed). */
+  private async sendPush(userIds: string[], input: NotificationInput) {
+    if (!this.pushService.enabled || !userIds.length) return;
+    const tokens = await this.prisma.record.findMany({
+      where: { collection: 'pushTokens', scope: '', ownerId: { in: userIds } },
+      select: { id: true, data: true },
+    });
+    if (!tokens.length) return;
+    const list = tokens.map((t) => (t.data as unknown as PushToken).token);
+    const dead = await this.pushService.send(list, {
+      title: input.title,
+      body: input.body,
+      data: { type: String(input.type), ...(input.href ? { href: input.href } : {}) },
+    });
+    if (dead.length) await this.store.remove(PUSH_TOKENS, dead.map((t) => NotificationsService.tokenId(t)));
+  }
 
   /** Pushes one notification to each user id (best effort: never fails the caller). */
   async push(userIds: string[], input: NotificationInput): Promise<void> {
@@ -50,6 +96,9 @@ export class NotificationsService {
           createdAt: now,
         })),
         { ownerField: 'userId' },
+      );
+      void this.sendPush(users.map((u) => u.id), input).catch((err: unknown) =>
+        this.logger.warn({ err }, 'Phone push failed'),
       );
     } catch (error) {
       this.logger.error({ err: error }, 'Failed to push notification');

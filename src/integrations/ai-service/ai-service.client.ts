@@ -445,6 +445,19 @@ export class AiServiceClient {
     }>('/v1/study/plan', input);
   }
 
+  /** AI calls, tokens and TTS seconds per day (from the AI service's usage log). */
+  async usage(days: number) {
+    if (!this.enabled) return { days: [] };
+    const res = await fetch(`${this.config.ai.serviceUrl.replace(/\/$/, '')}/v1/usage?days=${days}`, {
+      headers: { 'x-internal-key': this.config.ai.serviceKey ?? '' },
+      signal: AbortSignal.timeout(15_000),
+    }).catch(() => null);
+    if (!res?.ok) invalid('AI_UNAVAILABLE', undefined, HttpStatus.SERVICE_UNAVAILABLE);
+    return (await res.json()) as {
+      days: { date: string; calls: number; input_tokens: number; output_tokens: number; audio_seconds: number; models: Record<string, { calls: number; input_tokens: number; output_tokens: number }> }[];
+    };
+  }
+
   embed(texts: string[]) {
     return this.post<{ model: string; dimensions: number; vectors: number[][] }>('/v1/embed', {
       texts,

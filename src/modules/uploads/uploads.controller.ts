@@ -4,6 +4,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   Res,
   StreamableFile,
   UploadedFile,
@@ -47,13 +48,16 @@ export class UploadsController {
     @UploadedFile(new FileValidationPipe('answerSheet', MAX))
     file: UploadedFileLike & { buffer: Buffer },
     @CurrentUser() user: AuthenticatedUser,
+    @Query('share') share?: string,
   ) {
     const category = file.mimetype === 'application/pdf' ? 'PDF' : 'IMAGE';
+    // Teaching material (assignment attachments) can be opened by anyone signed in who has the link.
+    const shared = share === 'public' && hasAnyPermission(user.permissions, ['assignment.manage', 'content.create']);
     const stored = await this.uploads.store(file, {
       category,
       uploadedById: user.id,
       institutionId: user.institutionId,
-      visibility: user.institutionId ? 'INSTITUTION' : 'PRIVATE',
+      visibility: shared ? 'PUBLIC' : user.institutionId ? 'INSTITUTION' : 'PRIVATE',
     });
     return {
       id: stored.id,

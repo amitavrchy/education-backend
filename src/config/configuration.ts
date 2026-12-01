@@ -80,6 +80,9 @@ export const envSchema = z
     AI_SERVICE_KEY: z.string().optional(),
     AI_SERVICE_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
     EMAIL_PROVIDER: z.enum(['console', 'resend', 'none']).default('console'),
+    PUSH_PROVIDER: z.enum(['none', 'fcm']).default('none'),
+    /** Firebase service account: a JSON file path, the JSON itself, or base64 JSON. */
+    FCM_SERVICE_ACCOUNT: z.string().optional(),
     RESEND_API_KEY: z.string().optional(),
     EMAIL_FROM: z.string().default('ShikkhaAI <no-reply@shikkha.ai>'),
     SMS_PROVIDER: z.enum(['console', 'none']).default('console'),
@@ -87,6 +90,13 @@ export const envSchema = z
     PAYMENT_PROVIDER: z.enum(['none', 'mock', 'manual']).default('manual'),
   })
   .superRefine((env, ctx) => {
+    if (env.PUSH_PROVIDER === 'fcm' && !env.FCM_SERVICE_ACCOUNT) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['FCM_SERVICE_ACCOUNT'],
+        message: 'FCM_SERVICE_ACCOUNT is required when PUSH_PROVIDER=fcm',
+      });
+    }
     if (env.EMAIL_PROVIDER === 'resend' && !env.RESEND_API_KEY) {
       ctx.addIssue({
         code: 'custom',
