@@ -41,8 +41,9 @@ interface Job {
 const latestJob = async (bookId: string) =>
   (
     await pool.query<{ data: Job }>(
+      // Only real uploads (with a stored file): the bundled demo data has sample jobs too.
       `SELECT data FROM records WHERE collection = 'ingestionJobs' AND scope = '' AND data->>'bookId' = $1
-       ORDER BY data->>'createdAt' DESC LIMIT 1`,
+       AND COALESCE(data->>'fileId', '') <> '' ORDER BY data->>'createdAt' DESC LIMIT 1`,
       [bookId],
     )
   ).rows[0]?.data;
@@ -100,7 +101,7 @@ async function upload(api: Api, book: NctbBook, file: string) {
   );
   const res = await fetch(`${api.base}/ingestion-jobs/upload`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${api.accessToken}` },
+    headers: { authorization: `Bearer ${await api.freshToken()}` },
     body: form,
   });
   const json = (await res.json()) as { data?: Job; code?: string; message?: string };
@@ -127,7 +128,10 @@ async function ingest(api: Api, book: NctbBook): Promise<boolean | 'quota'> {
     console.log(`  job ${job.id} started`);
   }
   const started = Date.now();
-  let retried = false;
+  // Transient AI errors (AI_UNAVAILABLE: Gemini busy or timing out) are retried with a growing
+  // wait; extraction resumes after the pages it already read, so each retry makes progress.
+  const maxRetries = Number(process.env.MAX_RETRIES ?? 8);
+  let retries = 0;
   for (;;) {
     job = (await latestJob(book.bookId))!;
     if (job.stageStatus === 'succeeded') {
@@ -136,20 +140,26 @@ async function ingest(api: Api, book: NctbBook): Promise<boolean | 'quota'> {
     }
     if (job.stageStatus === 'waiting_review') {
       await api.call('POST', `/ingestion-jobs/${job.id}/approve`);
-      console.log('  review approved');
+      console.log('\n  review approved');
     } else if (job.stageStatus === 'failed') {
       const last = job.logs.at(-1)?.message ?? '';
       if (QUOTA.test(last)) {
         console.log(`  ⏸ Gemini quota: ${last}`);
         return 'quota';
       }
-      if (retried) {
-        console.log(`  ✘ ${job.stage} failed again: ${last}`);
+      if (retries >= maxRetries) {
+        console.log(
+          `\n  ✘ ${job.stage} failed ${retries + 1} times: ${last}. Run again later to resume.`,
+        );
         return false;
       }
-      console.log(`  ${job.stage} failed (${last}); retrying`);
+      const wait = Math.min(10, 2 ** retries) * 60_000;
+      retries++;
+      console.log(
+        `\n  ${job.stage} failed (${last}); retry ${retries}/${maxRetries} in ${wait / 60_000} min`,
+      );
+      await sleep(wait);
       await api.call('POST', `/ingestion-jobs/${job.id}/retry`);
-      retried = true;
     } else {
       process.stdout.write(
         `\r  ${job.stage} ${job.progress}% · page ${job.pagesProcessed ?? 0}   `,

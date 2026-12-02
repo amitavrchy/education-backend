@@ -20,7 +20,8 @@ try {
   const bookIds = (
     await pool.query<{ id: string }>(
       `SELECT DISTINCT data->>'bookId' AS id FROM records
-       WHERE collection = 'ingestionJobs' AND scope = '' AND data->>'stageStatus' = 'succeeded'`,
+       WHERE collection = 'ingestionJobs' AND scope = '' AND data->>'stageStatus' = 'succeeded'
+       AND COALESCE(data->>'fileId', '') <> ''`,
     )
   ).rows.map((r) => r.id);
   if (!bookIds.length) throw new Error('No published ingestion jobs yet; nothing to export');

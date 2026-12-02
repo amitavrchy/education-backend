@@ -16,11 +16,15 @@ export class Api {
   }
   constructor(readonly base = process.env.API ?? 'http://localhost:4000/api/v1') {}
 
+  private creds?: { identifier: string; password: string };
+
   async login(
     identifier = process.env.ADMIN ?? 'super@shikkha.ai',
     password = process.env.PASSWORD,
   ) {
     if (!password) throw new Error('Set PASSWORD (the admin password) in the environment');
+    this.creds = { identifier, password };
+    this.token = '';
     const res = await this.call<{
       session?: { accessToken: string };
       accessToken?: string;
@@ -32,7 +36,30 @@ export class Api {
     if (!this.token) throw new Error('Login returned no access token');
   }
 
+  /** Access tokens live 15 minutes: long jobs sign in again when one expires. */
   async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    try {
+      return await this.request<T>(method, path, body);
+    } catch (error) {
+      if (
+        !(error instanceof ApiError) ||
+        error.status !== 401 ||
+        !this.creds ||
+        path === '/auth/login'
+      )
+        throw error;
+      await this.login(this.creds.identifier, this.creds.password);
+      return this.request<T>(method, path, body);
+    }
+  }
+
+  /** For multipart uploads: a token that is fresh for the next few minutes. */
+  async freshToken() {
+    if (this.creds) await this.login(this.creds.identifier, this.creds.password);
+    return this.token;
+  }
+
+  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
     const res = await fetch(`${this.base}${path}`, {
       method,
       headers: {
