@@ -11,6 +11,9 @@ export class ApiError extends Error {
 
 export class Api {
   private token = '';
+  get accessToken() {
+    return this.token;
+  }
   constructor(readonly base = process.env.API ?? 'http://localhost:4000/api/v1') {}
 
   async login(

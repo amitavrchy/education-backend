@@ -17,6 +17,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { PasswordHasherService } from '../src/modules/auth/services/password-hasher.service.js';
 import {
   loadFrontendSeed,
+  loadNctbContent,
   seedFrontendData,
   type SeedMode,
 } from '../src/database/seeds/frontend-seed.js';
@@ -52,6 +53,7 @@ try {
     passwordHash,
     reset: process.argv.includes('--reset'),
     mode,
+    content: loadNctbContent(join(import.meta.dirname, 'seed-data', 'nctb-content.json.gz')),
     admin: { email: process.env.SEED_ADMIN_EMAIL ?? 'super@shikkha.ai' },
   });
   console.log(

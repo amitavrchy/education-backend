@@ -102,7 +102,7 @@ export function classifyJunk(
 
 /** Pages of a textbook that hold end-of-chapter exercises. */
 export const EXERCISE_HEADING =
-  /অনুশীলনী|বহুনির্বাচনি প্রশ্ন|বহুনির্বাচনী প্রশ্ন|সৃজনশীল প্রশ্ন|সংক্ষিপ্ত (?:উত্তর )?প্রশ্ন|ধারণাগত প্রশ্ন|গাণিতিক (?:প্রশ্ন|সমস্যা)|প্রশ্নাবলি|অনুধাবনমূলক প্রশ্ন/;
+  /অনুশীলনী|বহুনির্বাচনি প্রশ্ন|বহুনির্বাচনী প্রশ্ন|সৃজনশীল প্রশ্ন|সংক্ষিপ্ত (?:উত্তর )?প্রশ্ন|ধারণাগত প্রশ্ন|গাণিতিক (?:প্রশ্ন|সমস্যা)|প্রশ্নাবলি|অনুধাবনমূলক প্রশ্ন|\bExercises?\b|Answer the (?:following )?questions|Multiple choice questions|Creative questions/i;
 
 const NUMBERED_LINE = /^\s*(?:[০-৯0-9]{1,2}|[কখগঘ])\s*[.।)]/gm;
 

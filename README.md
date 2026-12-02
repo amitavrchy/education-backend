@@ -96,6 +96,11 @@ data in `prisma/seed-data/frontend-seed.json.gz` is loaded according to `SEED_MO
 SEED_MODE=catalog SEED_ADMIN_PASSWORD='a-long-private-password' npm run db:seed   # or: npm run db:seed -- --mode=catalog
 ```
 
+Both modes also load `prisma/seed-data/nctb-content.json.gz` when it exists: the real NCTB books
+(they replace the synthetic ones), their pages and passages, and the textbook questions. It is built
+by `scripts/ingest-nctb.sh`. Passage embeddings are not in the seed; the API embeds them in the
+background after the first start.
+
 In production the API refuses to start with `SEED_ON_EMPTY=true` and `SEED_MODE=demo`, and catalog mode
 needs a private `SEED_ADMIN_PASSWORD` (12+ characters). Real questions come from
 `scripts/ingest-nctb.sh` (books) and `scripts/ingest-nctb-questions.sh` (their exercise questions).
@@ -104,7 +109,8 @@ needs a private `SEED_ADMIN_PASSWORD` (12+ characters). Real questions come from
 
 | Script | What |
 | --- | --- |
-| `scripts/ingest-nctb.sh` | Downloads the NCTB textbooks and runs them through the ingestion pipeline |
+| `scripts/ingest-nctb.sh [key …]` | All NCTB books (16 SSC subjects + HSC Bangla/English/ICT): download → ingest → approve → questions → export to `prisma/seed-data/nctb-content.json.gz`. Rerunnable |
+| `npx tsx scripts/export-nctb-seed.ts` | Re-exports the NCTB books, pages, passages and questions from the database into the seed |
 | `scripts/ingest-nctb-questions.sh [bookId]` | Extracts each chapter's exercise questions (MCQ, সৃজনশীল, short) from the ingested pages and publishes them with source "NCTB পাঠ্যবই, পৃষ্ঠা N". Rerunnable; resumes after a Gemini daily-quota stop |
 | `npx tsx scripts/questions-archive-junk.ts [--apply]` | Archives seeded template-junk questions (never deletes); dry run prints counts per subject |
 | `npx tsx scripts/qa-cleanup-2026-11-28.ts [--apply]` | Deletes the data the 28 Nov QA audit left behind |

@@ -3,7 +3,7 @@ import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common'
 import { envSchema } from '../../config/configuration.js';
 import { PasswordHasherService } from '../../modules/auth/services/password-hasher.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { loadFrontendSeed, seedFrontendData } from './frontend-seed.js';
+import { loadFrontendSeed, loadNctbContent, seedFrontendData } from './frontend-seed.js';
 
 /**
  * First start on an empty database: loads the bundled data (prisma/seed-data, exported from the
@@ -39,6 +39,7 @@ export class SeedOnStartService implements OnApplicationBootstrap {
     const res = await seedFrontendData(this.prisma, seed, {
       passwordHash,
       mode: env.SEED_MODE,
+      content: loadNctbContent(join(process.cwd(), 'prisma', 'seed-data', 'nctb-content.json.gz')),
       admin: { email: env.SEED_ADMIN_EMAIL },
     });
     this.logger.log(

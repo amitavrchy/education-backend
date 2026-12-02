@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { asText } from '../../common/utils/json.util.js';
 import { gunzipSync } from 'node:zlib';
 import type { Prisma, PrismaClient } from '../../generated/prisma/client.js';
@@ -52,6 +52,52 @@ export function loadFrontendSeed(file: string): FrontendSeed {
       }
     : seed;
 }
+
+/**
+ * Real NCTB textbook content exported by scripts/export-nctb-seed.ts
+ * (prisma/seed-data/nctb-content.json.gz): books, their pages and passages, textbook questions.
+ */
+export interface NctbContent {
+  exportedAt: string;
+  bookIds: string[];
+  collections: Record<'books' | 'bookPages' | 'kbPassages' | 'questions', Json[]>;
+}
+
+export function loadNctbContent(file: string): NctbContent | undefined {
+  if (!existsSync(file)) return undefined;
+  return JSON.parse(gunzipSync(readFileSync(file)).toString('utf8')) as NctbContent;
+}
+
+/**
+ * Lays the NCTB content over a seed: the real book records replace the synthetic ones, their
+ * synthetic passages are dropped for the real pages and passages, and the textbook questions are
+ * added. Works on the demo seed and on the catalog seed alike.
+ */
+export function withNctbContent(seed: FrontendSeed, content?: NctbContent): FrontendSeed {
+  if (!content) return seed;
+  const real = new Set(content.bookIds);
+  const byId = (items: Json[]) => new Map(items.map((d) => [String(d.id), d]));
+  const books = byId(seed.collections.books ?? []);
+  for (const b of content.collections.books) books.set(String(b.id), b);
+  const questions = byId(seed.collections.questions ?? []);
+  for (const q of content.collections.questions) questions.set(String(q.id), q);
+  return {
+    ...seed,
+    collections: {
+      ...seed.collections,
+      books: [...books.values()],
+      bookPages: content.collections.bookPages,
+      kbPassages: [
+        ...(seed.collections.kbPassages ?? []).filter((p) => !real.has(String(p.documentId))),
+        ...content.collections.kbPassages,
+      ],
+      questions: [...questions.values()],
+    },
+  };
+}
+
+/** Server-only collections (no REST resource) that the seed may still carry. */
+const INTERNAL_COLLECTIONS = new Set(['bookPages']);
 
 const readPath = (obj: unknown, path?: string) =>
   path
@@ -138,12 +184,15 @@ export async function seedFrontendData(
     mode?: SeedMode;
     /** Super admin login for catalog mode (default super@shikkha.ai). */
     admin?: { email: string; name?: string };
+    /** Real NCTB books/pages/questions (prisma/seed-data/nctb-content.json.gz), both modes. */
+    content?: NctbContent;
   },
 ) {
   const catalog = opts.mode === 'catalog';
-  const seed = catalog
-    ? catalogSeed(fullSeed, opts.admin ?? { email: 'super@shikkha.ai' })
-    : fullSeed;
+  const seed = withNctbContent(
+    catalog ? catalogSeed(fullSeed, opts.admin ?? { email: 'super@shikkha.ai' }) : fullSeed,
+    opts.content,
+  );
   if (opts.reset) {
     const keep = (seed.collections.users ?? []).map((u) => String(u.id));
     await prisma.$transaction([
@@ -190,7 +239,7 @@ export async function seedFrontendData(
     const [collection, scope = ''] = key.split(':');
     const def = resourceByCollection(collection);
     // sessionRecords are served from the real user_sessions table.
-    if (!def) {
+    if (!def && !INTERNAL_COLLECTIONS.has(collection)) {
       if (collection !== 'sessionRecords')
         console.warn(`  ! skipping unknown collection ${collection}`);
       continue;
@@ -198,8 +247,8 @@ export async function seedFrontendData(
     const rows = items
       .filter((d) => typeof d.id === 'string' && d.id)
       .map((d) => {
-        const owner = readPath(d, def.ownerField);
-        const inst = readPath(d, def.institutionField);
+        const owner = readPath(d, def?.ownerField);
+        const inst = readPath(d, def?.institutionField);
         return {
           collection,
           scope,
