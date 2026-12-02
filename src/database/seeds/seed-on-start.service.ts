@@ -6,9 +6,10 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { loadFrontendSeed, seedFrontendData } from './frontend-seed.js';
 
 /**
- * First start on an empty database: loads the bundled demo data (prisma/seed-data, exported from
- * the apps' mock data) so every screen has content. Never touches a database that has any user or
- * record. Disable with SEED_ON_EMPTY=false.
+ * First start on an empty database: loads the bundled data (prisma/seed-data, exported from the
+ * apps' mock data). SEED_MODE=demo fills every screen with sample users and activity;
+ * SEED_MODE=catalog loads only the curriculum, boards, books, plans and one super admin.
+ * Never touches a database that has any user or record. Disable with SEED_ON_EMPTY=false.
  */
 @Injectable()
 export class SeedOnStartService implements OnApplicationBootstrap {
@@ -24,12 +25,22 @@ export class SeedOnStartService implements OnApplicationBootstrap {
       this.prisma.record.count(),
     ]);
     if (users > 0 || records > 0) return;
-    this.logger.log('Empty database: loading the bundled demo data…');
+    const catalog = env.SEED_MODE === 'catalog';
+    this.logger.log(
+      `Empty database: loading the bundled ${catalog ? 'catalog (no demo data)' : 'demo data'}…`,
+    );
     const seed = loadFrontendSeed(
       join(process.cwd(), 'prisma', 'seed-data', 'frontend-seed.json.gz'),
     );
-    const passwordHash = await new PasswordHasherService().hash(env.SEED_DEMO_PASSWORD);
-    const res = await seedFrontendData(this.prisma, seed, { passwordHash });
+    const password = catalog
+      ? (env.SEED_ADMIN_PASSWORD ?? env.SEED_DEMO_PASSWORD)
+      : env.SEED_DEMO_PASSWORD;
+    const passwordHash = await new PasswordHasherService().hash(password);
+    const res = await seedFrontendData(this.prisma, seed, {
+      passwordHash,
+      mode: env.SEED_MODE,
+      admin: { email: env.SEED_ADMIN_EMAIL },
+    });
     this.logger.log(
       `Seeded ${res.users} accounts, ${res.records} records, ${res.documents} documents`,
     );

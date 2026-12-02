@@ -1,7 +1,9 @@
-# Production stack for the ShikkhaAI API (used on the VPS in /opt/shikkhaai).
-# Secrets live in /opt/shikkhaai/.env on the server (never committed).
-# Deployed by .github/workflows/deploy.yml:
-#   API_IMAGE=ghcr.io/amitavrchy/education-backend:<sha> docker compose -f docker-compose.prod.yml up -d
+# Production stack for ShikkhaAI on one VPS (/opt/shikkhaai): API, AI service, web app,
+# Postgres, Redis and nginx (port ${NGINX_PORT:-8080}; put HTTPS in front, see deploy/PRODUCTION.md).
+# Secrets live in /opt/shikkhaai/.env (API), ai.env (AI service) and web.env on the server.
+# Deployed by each repo's .github/workflows/deploy.yml:
+#   education-backend → deploy/deploy.sh (api + migrations)
+#   education-ai / education-frontend → deploy/deploy-service.sh ai|web
 name: shikkhaai
 
 services:
@@ -22,6 +24,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      ai:
+        condition: service_started
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s
@@ -35,6 +39,43 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  ai:
+    image: ${AI_IMAGE:-ghcr.io/amitavrchy/education-ai:latest}
+    restart: unless-stopped
+    init: true
+    env_file: ai.env
+    environment:
+      AI_PORT: "8100"
+    # internal: reached by the API as http://ai:8100; edge: outbound to the Gemini API.
+    networks: [internal, edge]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=4).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    security_opt:
+      - no-new-privileges:true
+    logging: *logging
+
+  web:
+    image: ${WEB_IMAGE:-ghcr.io/amitavrchy/education-frontend:latest}
+    restart: unless-stopped
+    init: true
+    env_file:
+      - path: web.env
+        required: false
+    networks: [edge]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/ >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    logging: *logging
 
   postgres:
     image: postgres:17-alpine
@@ -86,6 +127,8 @@ services:
     depends_on:
       api:
         condition: service_healthy
+      web:
+        condition: service_started
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/nginx-health || exit 1"]
       interval: 15s

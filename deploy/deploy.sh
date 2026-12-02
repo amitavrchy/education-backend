@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Release script run on the VPS by .github/workflows/deploy.yml (as the deploy user).
 #   Usage: deploy.sh <image-tag> <ghcr-user>   (GHCR token on stdin)
-# Pulls the API + migration images, runs prisma migrate deploy, then restarts the stack.
+# Pulls the API + migration images, runs prisma migrate deploy, then restarts the stack
+# (ai and web keep the images deploy-service.sh pinned in .deploy.env).
 set -euo pipefail
 
 TAG=${1:?image tag required}
@@ -20,11 +21,15 @@ printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdi
 trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
 docker pull -q "$IMAGE:$TAG"
 docker pull -q "$IMAGE:migrate-$TAG"
+# The AI service and web images are released by their own repos (deploy-service.sh); make sure the
+# pinned (or latest) ones are present so "up --remove-orphans" below can start them.
+API_IMAGE="$IMAGE:$TAG" compose pull --quiet --ignore-pull-failures ai web || true
 docker logout ghcr.io >/dev/null 2>&1 || true
 
 touch "$ROOT/.deploy.env"
 cp "$ROOT/.deploy.env" "$ROOT/.deploy.env.previous"
-printf 'API_IMAGE=%s\n' "$IMAGE:$TAG" > "$ROOT/.deploy.env.next"
+# Keep the AI_IMAGE / WEB_IMAGE pins written by deploy-service.sh.
+{ grep -v '^API_IMAGE=' "$ROOT/.deploy.env" || true; printf 'API_IMAGE=%s\n' "$IMAGE:$TAG"; } > "$ROOT/.deploy.env.next"
 
 echo "==> Starting database and cache"
 API_IMAGE="$IMAGE:$TAG" compose up -d --wait --wait-timeout 120 postgres redis

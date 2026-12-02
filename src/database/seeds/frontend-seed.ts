@@ -66,11 +66,84 @@ const normalizePhone = (v: unknown) =>
  * every collection into `records`, every singleton into `documents`. Idempotent: existing rows
  * are kept unless `reset` is set.
  */
+export type SeedMode = 'demo' | 'catalog';
+
+/**
+ * Collections a production database starts with (`SEED_MODE=catalog`): the curriculum, boards,
+ * books and plans. No demo users, institutions, payments, attempts or other activity.
+ */
+export const CATALOG_COLLECTIONS = new Set([
+  'levels',
+  'classLevels',
+  'groups',
+  'subjects',
+  'chapters',
+  'topics',
+  'outcomes',
+  'curriculumVersions',
+  'academicSessions',
+  'academicYears',
+  'examYears',
+  'boards',
+  'books',
+  'bookAvatars',
+  'plans',
+]);
+
+/** Global settings documents (no demo accounts, no per-user state). */
+export const CATALOG_DOCUMENTS = new Set(['systemConfig', 'permissionMatrix', 'aiSettings']);
+
+/** Narrows the demo seed to the production catalog plus one super admin account. */
+export function catalogSeed(
+  seed: FrontendSeed,
+  admin: { email: string; name?: string },
+): FrontendSeed {
+  const adminId = seed.demoUsers.super_admin?.id ?? 'u-sadmin-1';
+  const template = (seed.collections.users ?? []).find((u) => u.id === adminId) ?? {
+    id: adminId,
+    role: 'super_admin',
+    status: 'active',
+    createdAt: new Date().toISOString(),
+  };
+  const adminUser: Json = {
+    ...template,
+    email: admin.email.toLowerCase(),
+    name: admin.name ?? template.name ?? 'Super Admin',
+    phone: undefined,
+    institutionId: undefined,
+    status: 'active',
+  };
+  const collections: Record<string, Json[]> = { users: [adminUser] };
+  for (const [key, items] of Object.entries(seed.collections))
+    if (!key.includes(':') && CATALOG_COLLECTIONS.has(key)) collections[key] = items;
+  const documents = Object.fromEntries(
+    Object.entries(seed.documents).filter(([key]) => CATALOG_DOCUMENTS.has(key)),
+  );
+  return {
+    ...seed,
+    demoUsers: { super_admin: { id: adminId } } as FrontendSeed['demoUsers'],
+    studentIds: [],
+    collections,
+    documents,
+  };
+}
+
 export async function seedFrontendData(
   prisma: PrismaClient,
-  seed: FrontendSeed,
-  opts: { passwordHash: string; reset?: boolean },
+  fullSeed: FrontendSeed,
+  opts: {
+    passwordHash: string;
+    reset?: boolean;
+    /** `catalog`: curriculum, boards, books, plans and the super admin only (production). */
+    mode?: SeedMode;
+    /** Super admin login for catalog mode (default super@shikkha.ai). */
+    admin?: { email: string; name?: string };
+  },
 ) {
+  const catalog = opts.mode === 'catalog';
+  const seed = catalog
+    ? catalogSeed(fullSeed, opts.admin ?? { email: 'super@shikkha.ai' })
+    : fullSeed;
   if (opts.reset) {
     const keep = (seed.collections.users ?? []).map((u) => String(u.id));
     await prisma.$transaction([
@@ -109,7 +182,7 @@ export async function seedFrontendData(
   const collections = { ...seed.collections };
   collections.notifications = (collections.notifications ?? []).map((n) => ({
     ...n,
-    userId: portalOwner.get(String(n.portal)) ?? seed.demoUsers.student.id,
+    userId: portalOwner.get(String(n.portal)) ?? seed.demoUsers.student?.id,
   }));
 
   let total = 0;
@@ -147,7 +220,7 @@ export async function seedFrontendData(
 
   // The frontend's demo link code targets a fictional student; point it at a real student who is
   // not yet linked to the demo guardian.
-  const demoParent = seed.demoUsers.parent.id;
+  const demoParent = seed.demoUsers.parent?.id;
   const linked = new Set(
     (seed.collections.guardianLinks ?? [])
       .filter((l) => l.guardianId === demoParent)
@@ -157,22 +230,24 @@ export async function seedFrontendData(
     (u) => u.role === 'student' && u.status === 'active' && !linked.has(String(u.id)),
   )?.id;
 
-  const documents: Record<string, unknown> = {
-    ...seed.documents,
-    demoAccounts: Object.fromEntries(
-      Object.entries(seed.demoUsers).map(([role, u]) => [role, u.id]),
-    ),
-    // The frontend's demo guardian link code (student settings → share code).
-    ...(linkTarget
-      ? {
-          'guardianCode:SHK-2741': {
-            code: 'SHK-2741',
-            studentId: asText(linkTarget),
-            expiresAt: new Date(Date.now() + 3650 * 864e5).toISOString(),
-          },
-        }
-      : {}),
-  };
+  const documents: Record<string, unknown> = catalog
+    ? { ...seed.documents }
+    : {
+        ...seed.documents,
+        demoAccounts: Object.fromEntries(
+          Object.entries(seed.demoUsers).map(([role, u]) => [role, u.id]),
+        ),
+        // The frontend's demo guardian link code (student settings → share code).
+        ...(linkTarget
+          ? {
+              'guardianCode:SHK-2741': {
+                code: 'SHK-2741',
+                studentId: asText(linkTarget),
+                expiresAt: new Date(Date.now() + 3650 * 864e5).toISOString(),
+              },
+            }
+          : {}),
+      };
   for (const [key, data] of Object.entries(documents)) {
     const ownerId = key.includes(':') ? key.split(':')[1] : null;
     const json = data as Prisma.InputJsonValue;

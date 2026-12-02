@@ -82,6 +82,38 @@ Full list with comments in [.env.example](.env.example). The values are validate
 - **Everything else** has a safe development default.
 - **Optional integrations** (`AI_*`, `STORAGE_ACCESS_KEY`, `EMAIL_PROVIDER`, `SMS_PROVIDER`, `PAYMENT_PROVIDER`) never block startup.
 
+## Seed modes
+
+On first start with an empty database (`SEED_ON_EMPTY=true`), or with `npm run db:seed`, the bundled
+data in `prisma/seed-data/frontend-seed.json.gz` is loaded according to `SEED_MODE`:
+
+| `SEED_MODE` | Loads | Use |
+| --- | --- | --- |
+| `demo` (default) | Everything: demo accounts for every role, institutions, payments, attempts, notes, chats … | Local development, demos |
+| `catalog` | Curriculum (levels, classes, groups, subjects, chapters, topics, outcomes, versions, sessions, exam years), boards, books + book avatars, plans, global settings, and **one super admin** (`SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`) | Production |
+
+```bash
+SEED_MODE=catalog SEED_ADMIN_PASSWORD='a-long-private-password' npm run db:seed   # or: npm run db:seed -- --mode=catalog
+```
+
+In production the API refuses to start with `SEED_ON_EMPTY=true` and `SEED_MODE=demo`, and catalog mode
+needs a private `SEED_ADMIN_PASSWORD` (12+ characters). Real questions come from
+`scripts/ingest-nctb.sh` (books) and `scripts/ingest-nctb-questions.sh` (their exercise questions).
+
+## Maintenance scripts
+
+| Script | What |
+| --- | --- |
+| `scripts/ingest-nctb.sh` | Downloads the NCTB textbooks and runs them through the ingestion pipeline |
+| `scripts/ingest-nctb-questions.sh [bookId]` | Extracts each chapter's exercise questions (MCQ, সৃজনশীল, short) from the ingested pages and publishes them with source "NCTB পাঠ্যবই, পৃষ্ঠা N". Rerunnable; resumes after a Gemini daily-quota stop |
+| `npx tsx scripts/questions-archive-junk.ts [--apply]` | Archives seeded template-junk questions (never deletes); dry run prints counts per subject |
+| `npx tsx scripts/qa-cleanup-2026-11-28.ts [--apply]` | Deletes the data the 28 Nov QA audit left behind |
+
+## Deployment
+
+One VPS runs everything with `docker-compose.prod.yml` (API, AI service, web, Postgres, Redis, nginx).
+See [deploy/PRODUCTION.md](deploy/PRODUCTION.md) for the server setup and the env checklist.
+
 ## Notes
 
 - **ESM project:** relative imports end in `.js`, and there's no `__dirname` (use `import.meta.dirname`). Never `import type` a class that Nest injects.

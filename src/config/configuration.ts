@@ -59,6 +59,11 @@ export const envSchema = z
     SEED_DEMO_PASSWORD: z.string().min(8).default('demo-password-123'),
     // Load the bundled demo data (prisma/seed-data) at startup when the database is empty.
     SEED_ON_EMPTY: booleanString.default(true),
+    // demo = every screen filled with sample users and activity; catalog = curriculum, boards,
+    // books, plans and one super admin (SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD), for production.
+    SEED_MODE: z.enum(['demo', 'catalog']).default('demo'),
+    SEED_ADMIN_EMAIL: z.email().default('super@shikkha.ai'),
+    SEED_ADMIN_PASSWORD: z.string().min(8).optional(),
     OTP_TTL_MINUTES: z.coerce.number().int().positive().default(10),
     OTP_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
 
@@ -111,15 +116,24 @@ export const envSchema = z
         message: 'AI_SERVICE_KEY (32+ chars) is required when AI_PROVIDER=service',
       });
     }
+    if (env.NODE_ENV === 'production' && env.SEED_ON_EMPTY && env.SEED_MODE === 'demo') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SEED_MODE'],
+        message:
+          'Production must not load demo data: set SEED_MODE=catalog (or SEED_ON_EMPTY=false)',
+      });
+    }
     if (
       env.NODE_ENV === 'production' &&
       env.SEED_ON_EMPTY &&
-      env.SEED_DEMO_PASSWORD === 'demo-password-123'
+      env.SEED_MODE === 'catalog' &&
+      (!env.SEED_ADMIN_PASSWORD || env.SEED_ADMIN_PASSWORD.length < 12)
     ) {
       ctx.addIssue({
         code: 'custom',
-        path: ['SEED_DEMO_PASSWORD'],
-        message: 'Set a private SEED_DEMO_PASSWORD (or SEED_ON_EMPTY=false) in production',
+        path: ['SEED_ADMIN_PASSWORD'],
+        message: 'Set a private SEED_ADMIN_PASSWORD (12+ chars) for the first super admin',
       });
     }
     if (env.NODE_ENV === 'production' && env.AUTH_DEMO_MODE) {
@@ -134,14 +148,16 @@ export const envSchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['EMAIL_PROVIDER'],
-        message: 'EMAIL_PROVIDER=console is not allowed in production (emails and OTP codes would never be delivered)',
+        message:
+          'EMAIL_PROVIDER=console is not allowed in production (emails and OTP codes would never be delivered)',
       });
     }
     if (env.NODE_ENV === 'production' && env.SMS_PROVIDER === 'console') {
       ctx.addIssue({
         code: 'custom',
         path: ['SMS_PROVIDER'],
-        message: 'SMS_PROVIDER=console is not allowed in production (phone OTPs would never be delivered); set "none" (phone sign-in disabled) until an SMS gateway is set up',
+        message:
+          'SMS_PROVIDER=console is not allowed in production (phone OTPs would never be delivered); set "none" (phone sign-in disabled) until an SMS gateway is set up',
       });
     }
     if (env.NODE_ENV === 'production' && env.PAYMENT_PROVIDER === 'mock') {
