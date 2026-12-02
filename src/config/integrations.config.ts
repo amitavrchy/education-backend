@@ -19,14 +19,12 @@ export const integrationsConfig = registerAs('integrations', () => {
   return {
     ai: {
       provider: env.AI_PROVIDER,
-      apiKey: env.AI_API_KEY,
-      chatModel: env.AI_CHAT_MODEL,
-      embeddingModel: env.AI_EMBEDDING_MODEL,
       serviceUrl: env.AI_SERVICE_URL,
       serviceKey: env.AI_SERVICE_KEY,
       serviceTimeoutMs: env.AI_SERVICE_TIMEOUT_MS,
     },
-    email: { provider: env.EMAIL_PROVIDER, from: env.EMAIL_FROM },
+    email: { provider: env.EMAIL_PROVIDER, from: env.EMAIL_FROM, resendApiKey: env.RESEND_API_KEY },
+    push: { provider: env.PUSH_PROVIDER, serviceAccount: env.FCM_SERVICE_ACCOUNT },
     sms: { provider: env.SMS_PROVIDER },
     payment: { provider: env.PAYMENT_PROVIDER },
     auth: {

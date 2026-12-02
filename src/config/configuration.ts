@@ -57,6 +57,13 @@ export const envSchema = z
     // except "wrongpass", and the role switcher works — exactly what the frontend's demo UI expects.
     AUTH_DEMO_MODE: booleanString.default(false),
     SEED_DEMO_PASSWORD: z.string().min(8).default('demo-password-123'),
+    // Load the bundled demo data (prisma/seed-data) at startup when the database is empty.
+    SEED_ON_EMPTY: booleanString.default(true),
+    // demo = every screen filled with sample users and activity; catalog = curriculum, boards,
+    // books, plans and one super admin (SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD), for production.
+    SEED_MODE: z.enum(['demo', 'catalog']).default('demo'),
+    SEED_ADMIN_EMAIL: z.email().default('super@shikkha.ai'),
+    SEED_ADMIN_PASSWORD: z.string().min(8).optional(),
     OTP_TTL_MINUTES: z.coerce.number().int().positive().default(10),
     OTP_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
 
@@ -71,20 +78,37 @@ export const envSchema = z
     UPLOAD_MAX_FILE_SIZE_MB: z.coerce.number().positive().default(25),
 
     // Integrations (all optional; "none"/"console" keeps them disabled)
-    // service = the ShikkhaAI AI service (../ai, FastAPI + Claude) at AI_SERVICE_URL.
-    AI_PROVIDER: z.enum(['none', 'mock', 'service']).default('none'),
+    // service = the ShikkhaAI AI service (education-ai) at AI_SERVICE_URL. No AI runs here:
+    // with "none" every AI feature answers 503 AI_NOT_CONFIGURED.
+    AI_PROVIDER: z.enum(['none', 'service']).default('none'),
     AI_SERVICE_URL: z.url().default('http://localhost:8100'),
     AI_SERVICE_KEY: z.string().optional(),
     AI_SERVICE_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
-    AI_API_KEY: z.string().optional(),
-    AI_CHAT_MODEL: z.string().optional(),
-    AI_EMBEDDING_MODEL: z.string().optional(),
-    EMAIL_PROVIDER: z.enum(['console', 'none']).default('console'),
+    EMAIL_PROVIDER: z.enum(['console', 'resend', 'none']).default('console'),
+    PUSH_PROVIDER: z.enum(['none', 'fcm']).default('none'),
+    /** Firebase service account: a JSON file path, the JSON itself, or base64 JSON. */
+    FCM_SERVICE_ACCOUNT: z.string().optional(),
+    RESEND_API_KEY: z.string().optional(),
     EMAIL_FROM: z.string().default('ShikkhaAI <no-reply@shikkha.ai>'),
     SMS_PROVIDER: z.enum(['console', 'none']).default('console'),
-    PAYMENT_PROVIDER: z.enum(['none', 'mock']).default('none'),
+    // manual = bKash/Nagad/Rocket/Upay send-money with an admin-verified transaction id.
+    PAYMENT_PROVIDER: z.enum(['none', 'mock', 'manual']).default('manual'),
   })
   .superRefine((env, ctx) => {
+    if (env.PUSH_PROVIDER === 'fcm' && !env.FCM_SERVICE_ACCOUNT) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['FCM_SERVICE_ACCOUNT'],
+        message: 'FCM_SERVICE_ACCOUNT is required when PUSH_PROVIDER=fcm',
+      });
+    }
+    if (env.EMAIL_PROVIDER === 'resend' && !env.RESEND_API_KEY) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['RESEND_API_KEY'],
+        message: 'RESEND_API_KEY is required when EMAIL_PROVIDER=resend',
+      });
+    }
     if (env.AI_PROVIDER === 'service' && (!env.AI_SERVICE_KEY || env.AI_SERVICE_KEY.length < 32)) {
       ctx.addIssue({
         code: 'custom',
@@ -92,11 +116,48 @@ export const envSchema = z
         message: 'AI_SERVICE_KEY (32+ chars) is required when AI_PROVIDER=service',
       });
     }
+    if (env.NODE_ENV === 'production' && env.SEED_ON_EMPTY && env.SEED_MODE === 'demo') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SEED_MODE'],
+        message:
+          'Production must not load demo data: set SEED_MODE=catalog (or SEED_ON_EMPTY=false)',
+      });
+    }
+    if (
+      env.NODE_ENV === 'production' &&
+      env.SEED_ON_EMPTY &&
+      env.SEED_MODE === 'catalog' &&
+      (!env.SEED_ADMIN_PASSWORD || env.SEED_ADMIN_PASSWORD.length < 12)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SEED_ADMIN_PASSWORD'],
+        message: 'Set a private SEED_ADMIN_PASSWORD (12+ chars) for the first super admin',
+      });
+    }
     if (env.NODE_ENV === 'production' && env.AUTH_DEMO_MODE) {
       ctx.addIssue({
         code: 'custom',
         path: ['AUTH_DEMO_MODE'],
         message: 'AUTH_DEMO_MODE must be false in production',
+      });
+    }
+    // In production a console "provider" never delivers sign-in codes.
+    if (env.NODE_ENV === 'production' && env.EMAIL_PROVIDER === 'console') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['EMAIL_PROVIDER'],
+        message:
+          'EMAIL_PROVIDER=console is not allowed in production (emails and OTP codes would never be delivered)',
+      });
+    }
+    if (env.NODE_ENV === 'production' && env.SMS_PROVIDER === 'console') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SMS_PROVIDER'],
+        message:
+          'SMS_PROVIDER=console is not allowed in production (phone OTPs would never be delivered); set "none" (phone sign-in disabled) until an SMS gateway is set up',
       });
     }
     if (env.NODE_ENV === 'production' && env.PAYMENT_PROVIDER === 'mock') {

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { asText } from '../../common/utils/json.util.js';
 import { gunzipSync } from 'node:zlib';
 import type { Prisma, PrismaClient } from '../../generated/prisma/client.js';
@@ -53,6 +53,52 @@ export function loadFrontendSeed(file: string): FrontendSeed {
     : seed;
 }
 
+/**
+ * Real NCTB textbook content exported by scripts/export-nctb-seed.ts
+ * (prisma/seed-data/nctb-content.json.gz): books, their pages and passages, textbook questions.
+ */
+export interface NctbContent {
+  exportedAt: string;
+  bookIds: string[];
+  collections: Record<'books' | 'bookPages' | 'kbPassages' | 'questions', Json[]>;
+}
+
+export function loadNctbContent(file: string): NctbContent | undefined {
+  if (!existsSync(file)) return undefined;
+  return JSON.parse(gunzipSync(readFileSync(file)).toString('utf8')) as NctbContent;
+}
+
+/**
+ * Lays the NCTB content over a seed: the real book records replace the synthetic ones, their
+ * synthetic passages are dropped for the real pages and passages, and the textbook questions are
+ * added. Works on the demo seed and on the catalog seed alike.
+ */
+export function withNctbContent(seed: FrontendSeed, content?: NctbContent): FrontendSeed {
+  if (!content) return seed;
+  const real = new Set(content.bookIds);
+  const byId = (items: Json[]) => new Map(items.map((d) => [String(d.id), d]));
+  const books = byId(seed.collections.books ?? []);
+  for (const b of content.collections.books) books.set(String(b.id), b);
+  const questions = byId(seed.collections.questions ?? []);
+  for (const q of content.collections.questions) questions.set(String(q.id), q);
+  return {
+    ...seed,
+    collections: {
+      ...seed.collections,
+      books: [...books.values()],
+      bookPages: content.collections.bookPages,
+      kbPassages: [
+        ...(seed.collections.kbPassages ?? []).filter((p) => !real.has(String(p.documentId))),
+        ...content.collections.kbPassages,
+      ],
+      questions: [...questions.values()],
+    },
+  };
+}
+
+/** Server-only collections (no REST resource) that the seed may still carry. */
+const INTERNAL_COLLECTIONS = new Set(['bookPages']);
+
 const readPath = (obj: unknown, path?: string) =>
   path
     ? path.split('.').reduce<unknown>((acc, k) => (acc == null ? acc : (acc as Json)[k]), obj)
@@ -66,11 +112,87 @@ const normalizePhone = (v: unknown) =>
  * every collection into `records`, every singleton into `documents`. Idempotent: existing rows
  * are kept unless `reset` is set.
  */
+export type SeedMode = 'demo' | 'catalog';
+
+/**
+ * Collections a production database starts with (`SEED_MODE=catalog`): the curriculum, boards,
+ * books and plans. No demo users, institutions, payments, attempts or other activity.
+ */
+export const CATALOG_COLLECTIONS = new Set([
+  'levels',
+  'classLevels',
+  'groups',
+  'subjects',
+  'chapters',
+  'topics',
+  'outcomes',
+  'curriculumVersions',
+  'academicSessions',
+  'academicYears',
+  'examYears',
+  'boards',
+  'books',
+  'bookAvatars',
+  'plans',
+]);
+
+/** Global settings documents (no demo accounts, no per-user state). */
+export const CATALOG_DOCUMENTS = new Set(['systemConfig', 'permissionMatrix', 'aiSettings']);
+
+/** Narrows the demo seed to the production catalog plus one super admin account. */
+export function catalogSeed(
+  seed: FrontendSeed,
+  admin: { email: string; name?: string },
+): FrontendSeed {
+  const adminId = seed.demoUsers.super_admin?.id ?? 'u-sadmin-1';
+  const template = (seed.collections.users ?? []).find((u) => u.id === adminId) ?? {
+    id: adminId,
+    role: 'super_admin',
+    status: 'active',
+    createdAt: new Date().toISOString(),
+  };
+  const adminUser: Json = {
+    ...template,
+    email: admin.email.toLowerCase(),
+    name: admin.name ?? template.name ?? 'Super Admin',
+    phone: undefined,
+    institutionId: undefined,
+    status: 'active',
+  };
+  const collections: Record<string, Json[]> = { users: [adminUser] };
+  for (const [key, items] of Object.entries(seed.collections))
+    if (!key.includes(':') && CATALOG_COLLECTIONS.has(key)) collections[key] = items;
+  const documents = Object.fromEntries(
+    Object.entries(seed.documents).filter(([key]) => CATALOG_DOCUMENTS.has(key)),
+  );
+  return {
+    ...seed,
+    demoUsers: { super_admin: { id: adminId } } as FrontendSeed['demoUsers'],
+    studentIds: [],
+    collections,
+    documents,
+  };
+}
+
 export async function seedFrontendData(
   prisma: PrismaClient,
-  seed: FrontendSeed,
-  opts: { passwordHash: string; reset?: boolean },
+  fullSeed: FrontendSeed,
+  opts: {
+    passwordHash: string;
+    reset?: boolean;
+    /** `catalog`: curriculum, boards, books, plans and the super admin only (production). */
+    mode?: SeedMode;
+    /** Super admin login for catalog mode (default super@shikkha.ai). */
+    admin?: { email: string; name?: string };
+    /** Real NCTB books/pages/questions (prisma/seed-data/nctb-content.json.gz), both modes. */
+    content?: NctbContent;
+  },
 ) {
+  const catalog = opts.mode === 'catalog';
+  const seed = withNctbContent(
+    catalog ? catalogSeed(fullSeed, opts.admin ?? { email: 'super@shikkha.ai' }) : fullSeed,
+    opts.content,
+  );
   if (opts.reset) {
     const keep = (seed.collections.users ?? []).map((u) => String(u.id));
     await prisma.$transaction([
@@ -109,7 +231,7 @@ export async function seedFrontendData(
   const collections = { ...seed.collections };
   collections.notifications = (collections.notifications ?? []).map((n) => ({
     ...n,
-    userId: portalOwner.get(String(n.portal)) ?? seed.demoUsers.student.id,
+    userId: portalOwner.get(String(n.portal)) ?? seed.demoUsers.student?.id,
   }));
 
   let total = 0;
@@ -117,7 +239,7 @@ export async function seedFrontendData(
     const [collection, scope = ''] = key.split(':');
     const def = resourceByCollection(collection);
     // sessionRecords are served from the real user_sessions table.
-    if (!def) {
+    if (!def && !INTERNAL_COLLECTIONS.has(collection)) {
       if (collection !== 'sessionRecords')
         console.warn(`  ! skipping unknown collection ${collection}`);
       continue;
@@ -125,8 +247,8 @@ export async function seedFrontendData(
     const rows = items
       .filter((d) => typeof d.id === 'string' && d.id)
       .map((d) => {
-        const owner = readPath(d, def.ownerField);
-        const inst = readPath(d, def.institutionField);
+        const owner = readPath(d, def?.ownerField);
+        const inst = readPath(d, def?.institutionField);
         return {
           collection,
           scope,
@@ -147,7 +269,7 @@ export async function seedFrontendData(
 
   // The frontend's demo link code targets a fictional student; point it at a real student who is
   // not yet linked to the demo guardian.
-  const demoParent = seed.demoUsers.parent.id;
+  const demoParent = seed.demoUsers.parent?.id;
   const linked = new Set(
     (seed.collections.guardianLinks ?? [])
       .filter((l) => l.guardianId === demoParent)
@@ -157,22 +279,24 @@ export async function seedFrontendData(
     (u) => u.role === 'student' && u.status === 'active' && !linked.has(String(u.id)),
   )?.id;
 
-  const documents: Record<string, unknown> = {
-    ...seed.documents,
-    demoAccounts: Object.fromEntries(
-      Object.entries(seed.demoUsers).map(([role, u]) => [role, u.id]),
-    ),
-    // The frontend's demo guardian link code (student settings → share code).
-    ...(linkTarget
-      ? {
-          'guardianCode:SHK-2741': {
-            code: 'SHK-2741',
-            studentId: asText(linkTarget),
-            expiresAt: new Date(Date.now() + 3650 * 864e5).toISOString(),
-          },
-        }
-      : {}),
-  };
+  const documents: Record<string, unknown> = catalog
+    ? { ...seed.documents }
+    : {
+        ...seed.documents,
+        demoAccounts: Object.fromEntries(
+          Object.entries(seed.demoUsers).map(([role, u]) => [role, u.id]),
+        ),
+        // The frontend's demo guardian link code (student settings → share code).
+        ...(linkTarget
+          ? {
+              'guardianCode:SHK-2741': {
+                code: 'SHK-2741',
+                studentId: asText(linkTarget),
+                expiresAt: new Date(Date.now() + 3650 * 864e5).toISOString(),
+              },
+            }
+          : {}),
+      };
   for (const [key, data] of Object.entries(documents)) {
     const ownerId = key.includes(':') ? key.split(':')[1] : null;
     const json = data as Prisma.InputJsonValue;

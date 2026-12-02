@@ -26,6 +26,34 @@ export function onlyFields(existing: Entity, next: Entity, allowed: string[]): v
 
 const PRIVILEGED_ROLES = ['platform_admin', 'super_admin'];
 
+const ROLE_BN: Record<string, string> = {
+  student: 'শিক্ষার্থী',
+  parent: 'অভিভাবক',
+  teacher: 'শিক্ষক',
+  content_reviewer: 'কনটেন্ট রিভিউয়ার',
+  content_manager: 'কনটেন্ট ম্যানেজার',
+  institution_admin: 'প্রতিষ্ঠান অ্যাডমিন',
+  support_agent: 'সাপোর্ট',
+  finance_admin: 'ফিন্যান্স অ্যাডমিন',
+  platform_admin: 'প্ল্যাটফর্ম অ্যাডমিন',
+  super_admin: 'সুপার অ্যাডমিন',
+};
+
+const esc = (s: string) =>
+  s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+/** Invitation email: the invitee sets a password through "forgot password" with this address. */
+async function sendInvite(data: Entity, ctx: HookContext) {
+  const email = String(data.email);
+  const name = typeof data.name === 'string' ? data.name : '';
+  const role = ROLE_BN[String(data.role)] ?? String(data.role);
+  const link = `${ctx.deps.appUrl}/forgot-password?identifier=${encodeURIComponent(email)}`;
+  const text = `${name ? `${name}, ` : ''}আপনাকে ShikkhaAI-তে ${role} হিসেবে আমন্ত্রণ জানানো হয়েছে। অ্যাকাউন্ট চালু করতে এই লিংকে গিয়ে আপনার ইমেইলে আসা কোড দিয়ে পাসওয়ার্ড সেট করুন: ${link}`;
+  const html = `<div style="font-family:sans-serif;line-height:1.6"><p>${esc(name ? `${name},` : 'স্বাগতম,')}</p><p>আপনাকে <strong>ShikkhaAI</strong>-তে <strong>${esc(role)}</strong> হিসেবে আমন্ত্রণ জানানো হয়েছে।</p><p><a href="${esc(link)}" style="display:inline-block;padding:10px 16px;background:#0f766e;color:#fff;border-radius:8px;text-decoration:none">অ্যাকাউন্ট চালু করুন</a></p><p style="color:#666;font-size:13px">লিংকে গিয়ে আপনার ইমেইলে আসা কোড দিয়ে পাসওয়ার্ড সেট করুন। আমন্ত্রণটি আপনার না হলে এই ইমেইল উপেক্ষা করুন।</p></div>`;
+  const sent = await ctx.deps.sendEmail({ to: email, subject: 'ShikkhaAI-তে আমন্ত্রণ', text, html });
+  if (sent) data.invitedAt = new Date().toISOString();
+}
+
 export const usersHooks: ResourceHooks = {
   beforeCreate(data) {
     if (typeof data.email !== 'string' || !data.email.includes('@'))
@@ -66,6 +94,7 @@ export const usersHooks: ResourceHooks = {
   },
   async afterCreate(data, ctx) {
     await ctx.deps.syncCredentials(data);
+    if (data.status === 'invited' && typeof data.email === 'string') await sendInvite(data, ctx);
   },
   async afterUpdate(next, existing, ctx) {
     await ctx.deps.syncCredentials(next, existing);
@@ -143,6 +172,16 @@ export const teacherFeedbackHooks: ResourceHooks = {
   beforeCreate(data, ctx) {
     return { acknowledged: false, at: new Date().toISOString(), teacherId: ctx.user!.id, ...data };
   },
+  // Guardians who may see teacher feedback get it in their inbox.
+  async afterCreate(data, ctx) {
+    const guardians = await ctx.deps.guardiansOf(asText(data.studentId), 'teacherFeedback');
+    await ctx.deps.notify(guardians, {
+      type: 'teacher_feedback',
+      title: `শিক্ষকের মন্তব্য: ${asText(data.teacherName)}`,
+      body: asText(data.text).slice(0, 120),
+      href: '/parent/feedback',
+    });
+  },
   beforeUpdate(existing, next, ctx) {
     if (!can(ctx, 'teacher.dashboard')) onlyFields(existing, next, ['acknowledged']);
     return next;
@@ -210,7 +249,40 @@ const SUBMISSION_STUDENT_FIELDS = [
   'fileNames',
 ];
 
+async function assignmentTitle(ctx: HookContext, assignmentId: unknown) {
+  const a = await ctx.deps.find('assignments', String(assignmentId));
+  return asText(a?.title);
+}
+
 export const submissionsHooks: ResourceHooks = {
+  // A teacher distributing an assignment creates the student's pending submission.
+  async afterCreate(data, ctx) {
+    if (!can(ctx, 'submission.review') || data.status !== 'pending') return;
+    const a = await ctx.deps.find('assignments', asText(data.assignmentId));
+    await ctx.deps.notify([asText(data.studentId)], {
+      type: 'new_assignment',
+      title: `নতুন অ্যাসাইনমেন্ট: ${asText(a?.title)}`,
+      body: a?.dueAt
+        ? `জমার শেষ সময়: ${new Date(asText(a.dueAt)).toLocaleDateString('bn-BD')}`
+        : '',
+      href: '/student/study-planner',
+    });
+  },
+  async afterUpdate(next, existing, ctx) {
+    if (!can(ctx, 'submission.review') || next.status === existing.status) return;
+    if (next.status !== 'graded' && next.status !== 'returned') return;
+    const title = await assignmentTitle(ctx, next.assignmentId);
+    await ctx.deps.notify([asText(next.studentId)], {
+      type: 'teacher_feedback',
+      title:
+        next.status === 'graded' ? `অ্যাসাইনমেন্টের নম্বর: ${title}` : `অ্যাসাইনমেন্ট ফেরত: ${title}`,
+      body:
+        next.status === 'graded'
+          ? `${asText(next.marks)} নম্বর · ${asText(next.feedback).slice(0, 60)}`
+          : asText(next.feedback).slice(0, 100),
+      href: '/student/notifications',
+    });
+  },
   beforeCreate(data, ctx) {
     if (can(ctx, 'submission.review')) return data;
     return {
@@ -222,7 +294,7 @@ export const submissionsHooks: ResourceHooks = {
   beforeUpdate(existing, next, ctx) {
     if (!can(ctx, 'submission.review')) {
       onlyFields(existing, next, SUBMISSION_STUDENT_FIELDS);
-      if (!['pending', 'submitted', 'late'].includes(String(next.status))) forbidden();
+      if (!['pending', 'submitted', 'late'].includes(asText(next.status))) forbidden();
     }
     return next;
   },
@@ -268,9 +340,22 @@ export const evaluationsHooks: ResourceHooks = {
     // Students can't promote their own work to a teacher-reviewed or official grade.
     const promoted =
       existing.stage !== next.stage &&
-      ['teacher_reviewed', 'official'].includes(String(next.stage));
+      ['teacher_reviewed', 'official'].includes(asText(next.stage));
     if (promoted && !can(ctx, 'evaluation.review')) forbidden();
     return next;
+  },
+  async afterUpdate(next, existing, ctx) {
+    if (
+      next.stage === existing.stage ||
+      !['teacher_reviewed', 'official'].includes(asText(next.stage))
+    )
+      return;
+    await ctx.deps.notify([ctx.scope], {
+      type: 'teacher_feedback',
+      title: `খাতা মূল্যায়ন সম্পন্ন: ${asText(next.title)}`,
+      body: `শিক্ষকের নম্বর: ${asText(next.teacherMarks ?? next.officialMarks)}/${asText(next.maxMarks)}`,
+      href: '/student/answer-evaluation',
+    });
   },
 };
 

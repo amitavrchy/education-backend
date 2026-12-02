@@ -90,7 +90,7 @@ jobs:
     timeout-minutes: 15
     environment:
       name: production
-      url: http://178.105.160.150:8080/api/docs
+      url: http://178.105.160.150:8080/
     permissions:
       contents: read
       packages: read
@@ -110,7 +110,7 @@ jobs:
           TARGET: ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}
         run: |
           scp -i ~/.ssh/deploy_key -o IdentitiesOnly=yes docker-compose.prod.yml "$TARGET:/opt/shikkhaai/docker-compose.prod.yml"
-          scp -i ~/.ssh/deploy_key -o IdentitiesOnly=yes deploy/nginx.conf deploy/deploy.sh "$TARGET:/opt/shikkhaai/deploy/"
+          scp -i ~/.ssh/deploy_key -o IdentitiesOnly=yes deploy/nginx.conf deploy/deploy.sh deploy/deploy-service.sh "$TARGET:/opt/shikkhaai/deploy/"
           scp -i ~/.ssh/deploy_key -o IdentitiesOnly=yes docker/postgres/init/01-extensions.sql "$TARGET:/opt/shikkhaai/docker/postgres/init/"
       - name: Release
         env:

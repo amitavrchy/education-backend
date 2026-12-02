@@ -59,6 +59,8 @@ export class AiFeaturesService {
       .filter((i): i is AiImage => !!i);
     const answerText = ev.correctedText || ev.ocrText || undefined;
     if (!images.length && !answerText) invalid('NO_PAGES');
+    // A transcription the student corrected is marked as text; otherwise the AI reads the pages.
+    const useText = !!ev.correctedText?.trim() || !images.length;
     if (isStudent) await this.usage.consume(studentId, 'handwriting');
 
     const res = await this.ai.evaluate({
@@ -66,14 +68,14 @@ export class AiFeaturesService {
       model_answer: ev.modelAnswer,
       max_marks: ev.maxMarks,
       rubric: ev.rubric.map((r) => ({ criterion: r.criterion, marks: r.max })),
-      answer_text: images.length ? undefined : answerText,
-      images,
+      answer_text: useText ? answerText : undefined,
+      images: useText ? [] : images,
       language: 'bn',
     });
     const scores = new Map(res.rubric.map((r) => [r.criterion, r]));
     const updated: HandwritingEvaluation = {
       ...ev,
-      ocrText: images.length ? res.transcribed_text : ev.ocrText,
+      ocrText: useText ? ev.ocrText : res.transcribed_text,
       stage: 'ai_estimated',
       aiMarks: res.total_marks,
       rubric: ev.rubric.length
@@ -100,7 +102,7 @@ export class AiFeaturesService {
   /** Photo solver: read a photographed problem (and optionally solve it) → stored OcrJob. */
   async solvePhoto(
     studentId: string,
-    input: { fileName: string; image: string; solve: boolean; subjectHint?: string },
+    input: { fileName: string; image: string; solve: boolean; subjectHint?: string; save: boolean },
   ) {
     const image = imageFromDataUrl(input.image);
     if (!image) invalid('INVALID_IMAGE');
@@ -121,8 +123,53 @@ export class AiFeaturesService {
       solution: res.solution ?? undefined,
       createdAt: nowIso(),
     };
-    await this.store.insert({ collection: 'ocr', scope: studentId }, job as OcrJob & Entity);
+    if (input.save)
+      await this.store.insert({ collection: 'ocr', scope: studentId }, job as OcrJob & Entity);
     return { job, simulated: res.simulated };
+  }
+
+  /** Solves a typed problem (no photo, nothing stored). */
+  async solveText(studentId: string, text: string, subjectId?: string) {
+    const subject = subjectId
+      ? await this.store.find<Subject & Entity>(CURRICULUM('subjects'), subjectId)
+      : undefined;
+    await this.usage.consume(studentId, 'ai');
+    const res = await this.ai.solveText({ text, subject_hint: subject?.name.en, language: 'bn' });
+    return {
+      steps: res.steps,
+      answer: res.answer,
+      explanation: res.explanation,
+      simulated: res.simulated,
+    };
+  }
+
+  /** Solves the (corrected) text of a photo-solver job and stores the solution on it. */
+  async solveJob(
+    studentId: string,
+    jobId: string,
+    input: { correctedText: string; subjectId?: string; chapterId?: string },
+  ) {
+    const ref = { collection: 'ocr', scope: studentId };
+    const job = (await this.store.find<OcrJob & Entity>(ref, jobId)) ?? notFound('OcrJob');
+    const subject = input.subjectId
+      ? await this.store.find<Subject & Entity>(CURRICULUM('subjects'), input.subjectId)
+      : undefined;
+    await this.usage.consume(studentId, 'ai');
+    const res = await this.ai.solveText({
+      text: input.correctedText,
+      subject_hint: subject?.name.en,
+      language: 'bn',
+    });
+    const updated: OcrJob = {
+      ...job,
+      status: 'solved',
+      correctedText: input.correctedText,
+      detectedSubjectId: input.subjectId ?? job.detectedSubjectId,
+      chapterId: input.chapterId ?? job.chapterId,
+      solution: { steps: res.steps, answer: res.answer, explanation: res.explanation },
+    };
+    await this.store.replace(ref, updated as OcrJob & Entity);
+    return updated;
   }
 
   private async subjectIdFor(name: string): Promise<string | undefined> {
@@ -168,6 +215,86 @@ export class AiFeaturesService {
     const now = nowIso();
     const drafts = res.questions.map((g) => this.toQuestion(g, subject, chapter, topic, now));
     return { questions: drafts, simulated: res.simulated };
+  }
+
+  /**
+   * Questions found in an imported document's text (question papers, worksheets, banks), mapped to
+   * the subject's chapters. Drafts only — the admin reviews them and saves the ones to keep.
+   */
+  async extractQuestions(input: { subjectId: string; text: string; language: 'bn' | 'en' | 'mixed' }) {
+    const subject =
+      (await this.store.find<Subject & Entity>(CURRICULUM('subjects'), input.subjectId)) ??
+      notFound('Subject');
+    const chapters = await this.store.all<Chapter & Entity>(CURRICULUM('chapters'), 'all', {
+      filters: { subjectId: [subject.id] },
+    });
+    chapters.sort((a, b) => a.number - b.number);
+    const byId = new Map(chapters.map((c) => [c.id, c]));
+    // Long documents are sent in parts (at paragraph boundaries) so no question is cut in half.
+    const parts: string[] = [];
+    let cur = '';
+    for (const para of input.text.split(/\n{2,}/)) {
+      if (cur && cur.length + para.length > 24_000) {
+        parts.push(cur);
+        cur = '';
+      }
+      cur = cur ? `${cur}\n\n${para}` : para;
+    }
+    if (cur.trim()) parts.push(cur);
+    const now = nowIso();
+    const questions: Question[] = [];
+    let simulated = false;
+    for (const text of parts.slice(0, 6)) {
+      const res = await this.ai.extractQuestions({
+        text,
+        subject: `${subject.name.bn} (${subject.name.en})`,
+        chapters: chapters.map((c) => ({ id: c.id, title: `${c.title.bn} (${c.title.en})` })),
+        language: input.language,
+        max_questions: 60,
+      });
+      simulated ||= res.simulated;
+      for (const g of res.questions) {
+        const chapter = byId.get(g.chapter_id);
+        const objective = g.type === 'mcq' || g.type === 'true_false';
+        questions.push({
+          id: RecordStoreService.newId('q'),
+          type: g.type,
+          levelCode: subject.levelCode,
+          subjectId: subject.id,
+          chapterId: chapter?.id ?? '',
+          stem: g.stem,
+          options: g.type === 'mcq' ? g.options : undefined,
+          correctOptionId: g.type === 'mcq' && g.correct_option_id ? g.correct_option_id : undefined,
+          correctBoolean:
+            g.type === 'true_false' ? /^(true|সত্য|ঠিক|হ্যাঁ|t)\b/i.test(g.answer.trim()) : undefined,
+          cqParts:
+            g.type === 'creative'
+              ? g.cq_parts.map((p) => ({
+                  label: p.label as 'ক',
+                  level: p.level as 'knowledge',
+                  prompt: p.question,
+                  answer: p.answer,
+                  marks: p.marks,
+                }))
+              : undefined,
+          answer: g.answer,
+          explanation: g.explanation,
+          marks: objective ? Math.max(1, Math.min(g.marks, 2)) : g.marks,
+          difficulty: g.difficulty,
+          source: { kind: 'teacher', label: 'Imported document' },
+          provenance: 'user_generated',
+          verification: 'unverified',
+          examRelevance: chapter?.examRelevance ?? 'medium',
+          frequency: 1,
+          tags: ['imported'],
+          status: 'draft',
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+    }
+    return { questions, simulated, truncated: parts.length > 6 };
   }
 
   private toQuestion(
