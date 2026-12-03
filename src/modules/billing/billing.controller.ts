@@ -17,25 +17,30 @@ const quoteBody = z.object({
   cycle: cycle.default('monthly'),
   couponCode: z.string().max(60).optional(),
 });
-const checkoutBody = z.object({
-  planCode,
-  cycle,
-  method: z.enum([
-    'bkash',
-    'nagad',
-    'rocket',
-    'upay',
-    'bkash_mock',
-    'nagad_mock',
-    'card_mock',
-    'bank_mock',
-  ]),
-  /** Payer's wallet number (manual) or demo account/card (mock). */
-  account: z.string().min(4).max(40),
-  transactionId: z.string().trim().max(40).optional(),
-  couponCode: z.string().max(60).optional(),
-  startTrial: z.boolean().optional(),
-});
+export const checkoutBody = z
+  .object({
+    planCode,
+    cycle,
+    method: z.enum([
+      'bkash',
+      'nagad',
+      'rocket',
+      'upay',
+      'bkash_mock',
+      'nagad_mock',
+      'card_mock',
+      'bank_mock',
+    ]),
+    /** Payer's wallet number (manual) or demo account/card (mock). Not needed to start a trial. */
+    account: z.string().trim().max(40).default(''),
+    transactionId: z.string().trim().max(40).optional(),
+    couponCode: z.string().max(60).optional(),
+    startTrial: z.boolean().optional(),
+  })
+  .refine((b) => b.startTrial || b.account.length >= 4, {
+    path: ['account'],
+    message: 'account must be at least 4 characters',
+  });
 const reasonBody = z.object({ reason: z.string().max(1000).default('') });
 const refundBody = z.object({
   paymentId: z.string().min(1).max(160),
