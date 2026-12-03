@@ -27,7 +27,7 @@ const connectionString = process.env.DATABASE_URL;
 if (!connectionString) throw new Error('DATABASE_URL is not set');
 const modeArg = process.argv.find((a) => a.startsWith('--mode='))?.slice('--mode='.length);
 const mode = (modeArg ?? process.env.SEED_MODE ?? 'demo') as SeedMode;
-if (mode !== 'demo' && mode !== 'catalog') throw new Error(`Unknown seed mode "${mode}"`);
+if (mode !== 'demo' && mode !== 'catalog') throw new Error(`Unknown seed mode "${String(mode)}"`);
 if (
   mode === 'demo' &&
   process.env.NODE_ENV === 'production' &&

@@ -38,6 +38,7 @@ try {
       params,
     );
   const rows: Row[] = [];
+  const text = (v: unknown) => (typeof v === 'string' ? v : '');
 
   for (const r of (
     await q(
@@ -52,7 +53,7 @@ try {
       [`%${CHALLENGE}%`, `%${TICKET}%`],
     )
   ).rows)
-    rows.push({ ...r, label: `notification: ${String(r.data.title ?? '').slice(0, 60)}` });
+    rows.push({ ...r, label: `notification: ${text(r.data.title).slice(0, 60)}` });
 
   const probes = (
     await q(
@@ -64,7 +65,7 @@ try {
   for (const r of probes)
     rows.push({
       ...r,
-      label: `${r.collection === 'audioLessons' ? 'audio lesson' : 'conversation'}: ${String((r.data.title as { bn?: string })?.bn ?? r.data.title ?? '').slice(0, 60)}`,
+      label: `${r.collection === 'audioLessons' ? 'audio lesson' : 'conversation'}: ${text((r.data.title as { bn?: unknown } | undefined)?.bn ?? r.data.title).slice(0, 60)}`,
     });
   const convIds = probes.filter((r) => r.collection === 'conversations').map((r) => r.id);
   const messages = convIds.length

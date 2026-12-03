@@ -1,0 +1,30 @@
+# HTTPS on a free sslip.io name for the EC2 IP (Let's Encrypt; needs ports 80 and 443 open in the security group).
+# Plain HTTP on the bare IP / EC2 DNS name also works.
+(app) {
+	encode zstd gzip
+	request_body {
+		max_size 40MB
+	}
+	handle /api/* {
+		reverse_proxy api:4000 {
+			transport http {
+				read_timeout 180s
+			}
+		}
+	}
+	handle /ai/health {
+		rewrite * /health
+		reverse_proxy ai:8100
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}
+
+16-192-185-86.sslip.io {
+	import app
+}
+
+http:// {
+	import app
+}

@@ -60,13 +60,13 @@ async function page(url: string) {
 async function pdfFor(book: NctbBook): Promise<string | undefined> {
   const file = `${DIR}/${book.key}-bn.pdf`;
   if (existsSync(file) && statSync(file).size > 100_000) return file;
-  const overrides = existsSync(`${DIR}/links.txt`)
-    ? Object.fromEntries(
+  const overrides: Record<string, string> = existsSync(`${DIR}/links.txt`)
+    ? (Object.fromEntries(
         readFileSync(`${DIR}/links.txt`, 'utf8')
           .split('\n')
           .map((l) => l.trim().split(/\s+/))
           .filter((p) => p.length === 2),
-      )
+      ) as Record<string, string>)
     : {};
   let url: string | undefined =
     overrides[book.key] ?? (book.share ? shareUrl(book.share) : undefined);
