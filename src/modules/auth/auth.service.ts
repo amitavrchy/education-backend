@@ -11,7 +11,6 @@ import { PrismaService } from '../../database/prisma/prisma.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { DOMAIN_EVENTS } from '../../infrastructure/events/domain-events.js';
 import { EMAIL_PROVIDER, type EmailProvider } from '../../integrations/email/email.module.js';
-import { SMS_PROVIDER, type SmsProvider } from '../../integrations/sms/sms.module.js';
 import { PermissionMatrixService } from '../access/permission-matrix.service.js';
 import { AuditLogsService } from '../audit-logs/audit-logs.service.js';
 import { DocumentsService } from '../records/documents.service.js';
@@ -63,7 +62,6 @@ export class AuthService {
     private readonly audit: AuditLogsService,
     private readonly events: EventEmitter2,
     @Inject(integrationsConfig.KEY) private readonly config: IntegrationsConfig,
-    @Inject(SMS_PROVIDER) private readonly sms: SmsProvider,
     @Inject(EMAIL_PROVIDER) private readonly email: EmailProvider,
   ) {}
 
@@ -249,8 +247,15 @@ export class AuthService {
     // Two-step verification: the password is right, now a one-time code completes the sign-in.
     const account = await this.account(cred.id);
     if ((account as { twoFactor?: boolean } | undefined)?.twoFactor) {
-      const pending = await this.sendOtp('login', input.identifier.trim().toLowerCase(), { userId: cred.id }, !!input.remember);
-      return { otpRequired: true as const, ...pending };
+      const pending = await this.sendOtp(
+        'login',
+        this.otpEmail(cred),
+        { userId: cred.id },
+        !!input.remember,
+        this.emailVerificationOptional,
+      );
+      // No mail could be sent and verification is optional: finish the sign-in without the code.
+      if (pending) return { otpRequired: true as const, ...pending };
     }
     const session = await this.issueSession(cred, !!input.remember, client);
     this.events.emit(DOMAIN_EVENTS.USER_SIGNED_IN, { userId: cred.id });
@@ -286,9 +291,28 @@ export class AuthService {
   async sendOtp(
     purpose: OtpPurpose,
     target: string,
+    payload?: Record<string, unknown>,
+    remember?: boolean,
+    allowUndelivered?: false,
+  ): Promise<PendingOtp>;
+  async sendOtp(
+    purpose: OtpPurpose,
+    target: string,
+    payload: Record<string, unknown>,
+    remember: boolean | undefined,
+    allowUndelivered: boolean,
+  ): Promise<PendingOtp | null>;
+  /**
+   * Creates a one-time code and emails it. With `allowUndelivered` a failed delivery returns null
+   * (the challenge is closed) instead of failing the request.
+   */
+  async sendOtp(
+    purpose: OtpPurpose,
+    target: string,
     payload: Record<string, unknown> = {},
     remember?: boolean,
-  ): Promise<PendingOtp> {
+    allowUndelivered = false,
+  ): Promise<PendingOtp | null> {
     const recent = await this.prisma.otpChallenge.count({
       where: { target, createdAt: { gt: new Date(Date.now() - OTP_WINDOW_MS) } },
     });
@@ -308,7 +332,14 @@ export class AuthService {
       where: { id: challenge.id },
       data: { codeHash: this.codeHash(challenge.id, code) },
     });
-    await this.deliver(target, code);
+    const delivered = await this.deliver(target, code, allowUndelivered);
+    if (!delivered) {
+      await this.prisma.otpChallenge.update({
+        where: { id: challenge.id },
+        data: { consumedAt: new Date() },
+      });
+      return null;
+    }
     return {
       challengeId: challenge.id,
       purpose,
@@ -320,22 +351,38 @@ export class AuthService {
     };
   }
 
-  private async deliver(target: string, code: string) {
+  /** AUTH_EMAIL_VERIFICATION=optional: sign-up and sign-in go ahead when no mail could be sent. */
+  get emailVerificationOptional(): boolean {
+    return this.config.auth.emailVerification === 'optional';
+  }
+
+  /** Codes are only emailed (there is no SMS gateway): the account's real email address. */
+  private otpEmail(cred: { email: string | null }): string {
+    const email = cred.email?.trim().toLowerCase();
+    if (!email || email.endsWith('@phone.local'))
+      invalid('EMAIL_REQUIRED', { identifier: ['EMAIL_REQUIRED'] });
+    return email;
+  }
+
+  /** Emails the code. Returns false when it could not be sent and `allowUndelivered` is set. */
+  private async deliver(target: string, code: string, allowUndelivered = false): Promise<boolean> {
     const text = `ShikkhaAI verification code: ${code}. It expires in ${this.config.auth.otpTtlMinutes} minutes. Never share it.`;
     try {
-      if (isPhone(target)) await this.sms.send(`+88${normalizePhone(target)}`, text);
-      else
-        await this.email.send({
-          to: target,
-          subject: 'Your ShikkhaAI code',
-          text,
-          html: `<p>${text}</p>`,
-        });
+      if (!target.includes('@')) throw new Error('OTP_TARGET_NOT_EMAIL');
+      await this.email.send({
+        to: target,
+        subject: 'Your ShikkhaAI code',
+        text,
+        html: `<p>${text}</p>`,
+      });
+      return true;
     } catch (error) {
       this.logger.error({ err: error }, 'OTP delivery failed');
       // Demo mode uses the fixed code, so a provider rejection (e.g. an unverified sender
       // domain) must not block sign-up there.
-      if (!this.demo) invalid('OTP_DELIVERY_FAILED', undefined, 503);
+      if (this.demo) return true;
+      if (allowUndelivered) return false;
+      invalid('OTP_DELIVERY_FAILED', undefined, 503);
     }
   }
 
@@ -373,36 +420,52 @@ export class AuthService {
     const cred = await this.findCredential(identifier);
     if (!cred) invalid('ACCOUNT_NOT_FOUND', { identifier: ['ACCOUNT_NOT_FOUND'] });
     this.assertUsable(cred);
-    return this.sendOtp('login', identifier.trim().toLowerCase(), { userId: cred.id }, remember);
+    return this.sendOtp('login', this.otpEmail(cred), { userId: cred.id }, remember);
   }
 
-  async register(dto: RegisterDto) {
+  /**
+   * Email sign-up → PendingOtp. When AUTH_EMAIL_VERIFICATION=optional and no mail could be sent,
+   * the account is created right away and a session is returned instead.
+   */
+  async register(dto: RegisterDto, client: SessionContext = {}) {
     const config = await this.documents.find<SystemConfig>('systemConfig');
     if (config && config.signupsEnabled === false) invalid('SIGNUPS_DISABLED', undefined, 403);
     const identifier = dto.identifier.trim().toLowerCase();
-    if (
-      dto.channel === 'phone'
-        ? !isPhone(identifier)
-        : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier)
-    )
+    if (dto.channel && dto.channel !== 'email')
+      invalid('PHONE_SIGNUP_DISABLED', { identifier: ['PHONE_SIGNUP_DISABLED'] });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier))
       invalid('VALIDATION', { identifier: ['IDENTIFIER_INVALID'] });
     if (await this.findCredential(identifier))
       invalid('ACCOUNT_EXISTS', { identifier: ['ACCOUNT_EXISTS'] });
     const registration = {
       name: dto.name.trim(),
       identifier,
-      channel: dto.channel,
+      channel: 'email' as const,
       role: dto.role,
       passwordHash: dto.password ? await this.hasher.hash(dto.password) : null,
     };
-    return this.sendOtp('register', identifier, { registration });
+    const pending = await this.sendOtp(
+      'register',
+      identifier,
+      { registration },
+      false,
+      this.emailVerificationOptional,
+    );
+    if (pending) return pending;
+    const cred = await this.createAccount(registration);
+    this.events.emit(DOMAIN_EVENTS.USER_REGISTERED, { userId: cred.id });
+    return {
+      purpose: 'register' as const,
+      verified: false,
+      session: await this.issueSession(cred, false, client),
+    };
   }
 
   /** Same answer whether or not the account exists (no account enumeration). */
   async requestPasswordReset(identifier: string) {
     const target = identifier.trim().toLowerCase();
     const cred = await this.findCredential(target);
-    if (cred) return this.sendOtp('reset', target, { userId: cred.id });
+    if (cred) return this.sendOtp('reset', this.otpEmail(cred), { userId: cred.id });
     const now = new Date();
     return {
       challengeId: randomBytes(18).toString('hex').slice(0, 36),
@@ -510,13 +573,12 @@ export class AuthService {
   }) {
     const id = RecordStoreService.newId('u');
     const now = new Date().toISOString();
-    const phone = reg.channel === 'phone' ? normalizePhone(reg.identifier) : undefined;
-    const email = reg.channel === 'email' ? reg.identifier : `${phone}@phone.local`;
+    // Sign-up is by email only; older pending phone registrations are stored by their identifier.
+    const email = reg.identifier.trim().toLowerCase();
     const account: UserAccount = {
       id,
       name: reg.name,
       email,
-      phone,
       role: reg.role,
       status: 'active',
       guardianIds: [],
@@ -532,8 +594,7 @@ export class AuthService {
     const cred = await this.prisma.user.create({
       data: {
         id,
-        email: reg.channel === 'email' ? email : null,
-        phone: phone ?? null,
+        email,
         name: reg.name,
         role: reg.role,
         status: 'active',

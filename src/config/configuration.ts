@@ -66,6 +66,8 @@ export const envSchema = z
     SEED_ADMIN_PASSWORD: z.string().min(8).optional(),
     OTP_TTL_MINUTES: z.coerce.number().int().positive().default(10),
     OTP_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
+    // required: sign-up/sign-in codes must be emailed; optional: go ahead when no mail could be sent.
+    AUTH_EMAIL_VERIFICATION: z.enum(['required', 'optional']).default('required'),
 
     // File storage
     STORAGE_PROVIDER: z.enum(['local', 's3']).default('local'),
@@ -84,11 +86,17 @@ export const envSchema = z
     AI_SERVICE_URL: z.url().default('http://localhost:8100'),
     AI_SERVICE_KEY: z.string().optional(),
     AI_SERVICE_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
-    EMAIL_PROVIDER: z.enum(['console', 'resend', 'none']).default('console'),
+    EMAIL_PROVIDER: z.enum(['console', 'resend', 'smtp', 'none']).default('console'),
     PUSH_PROVIDER: z.enum(['none', 'fcm']).default('none'),
     /** Firebase service account: a JSON file path, the JSON itself, or base64 JSON. */
     FCM_SERVICE_ACCOUNT: z.string().optional(),
     RESEND_API_KEY: z.string().optional(),
+    // EMAIL_PROVIDER=smtp (e.g. Gmail: smtp.gmail.com, port 465, an app password). SMTP_SECURE defaults to port 465.
+    SMTP_HOST: z.string().optional(),
+    SMTP_PORT: z.coerce.number().int().positive().default(587),
+    SMTP_SECURE: booleanString.optional(),
+    SMTP_USER: z.string().optional(),
+    SMTP_PASS: z.string().optional(),
     EMAIL_FROM: z.string().default('ShikkhaAI <no-reply@shikkha.ai>'),
     SMS_PROVIDER: z.enum(['console', 'none']).default('console'),
     // manual = bKash/Nagad/Rocket/Upay send-money with an admin-verified transaction id.
@@ -107,6 +115,13 @@ export const envSchema = z
         code: 'custom',
         path: ['RESEND_API_KEY'],
         message: 'RESEND_API_KEY is required when EMAIL_PROVIDER=resend',
+      });
+    }
+    if (env.EMAIL_PROVIDER === 'smtp' && (!env.SMTP_HOST || !env.SMTP_USER || !env.SMTP_PASS)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SMTP_HOST'],
+        message: 'SMTP_HOST, SMTP_USER and SMTP_PASS are required when EMAIL_PROVIDER=smtp',
       });
     }
     if (env.AI_PROVIDER === 'service' && (!env.AI_SERVICE_KEY || env.AI_SERVICE_KEY.length < 32)) {
@@ -150,14 +165,6 @@ export const envSchema = z
         path: ['EMAIL_PROVIDER'],
         message:
           'EMAIL_PROVIDER=console is not allowed in production (emails and OTP codes would never be delivered)',
-      });
-    }
-    if (env.NODE_ENV === 'production' && env.SMS_PROVIDER === 'console') {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['SMS_PROVIDER'],
-        message:
-          'SMS_PROVIDER=console is not allowed in production (phone OTPs would never be delivered); set "none" (phone sign-in disabled) until an SMS gateway is set up',
       });
     }
     if (env.NODE_ENV === 'production' && env.PAYMENT_PROVIDER === 'mock') {

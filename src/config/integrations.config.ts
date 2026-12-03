@@ -23,7 +23,18 @@ export const integrationsConfig = registerAs('integrations', () => {
       serviceKey: env.AI_SERVICE_KEY,
       serviceTimeoutMs: env.AI_SERVICE_TIMEOUT_MS,
     },
-    email: { provider: env.EMAIL_PROVIDER, from: env.EMAIL_FROM, resendApiKey: env.RESEND_API_KEY },
+    email: {
+      provider: env.EMAIL_PROVIDER,
+      from: env.EMAIL_FROM,
+      resendApiKey: env.RESEND_API_KEY,
+      smtp: {
+        host: env.SMTP_HOST,
+        port: env.SMTP_PORT,
+        secure: env.SMTP_SECURE ?? env.SMTP_PORT === 465,
+        user: env.SMTP_USER,
+        pass: env.SMTP_PASS,
+      },
+    },
     push: { provider: env.PUSH_PROVIDER, serviceAccount: env.FCM_SERVICE_ACCOUNT },
     sms: { provider: env.SMS_PROVIDER },
     payment: { provider: env.PAYMENT_PROVIDER },
@@ -32,6 +43,7 @@ export const integrationsConfig = registerAs('integrations', () => {
       seedDemoPassword: env.SEED_DEMO_PASSWORD,
       otpTtlMinutes: env.OTP_TTL_MINUTES,
       otpMaxAttempts: env.OTP_MAX_ATTEMPTS,
+      emailVerification: env.AUTH_EMAIL_VERIFICATION,
     },
   };
 });
