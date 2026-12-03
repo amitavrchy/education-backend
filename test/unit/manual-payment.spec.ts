@@ -11,27 +11,27 @@ function fakeStore(seed: Record<string, Row[]>) {
   const rows = (c: string) => db.get(c) ?? db.set(c, []).get(c)!;
   const match = (r: Row, filters: Filter[] = []) =>
     filters.every((f) => Object.entries(f).every(([k, vals]) => vals.includes(r[k])));
+  type Ref = { collection: string };
   return {
     db,
-    all: vi.fn(async ({ collection }: { collection: string }, filters?: Filter[]) =>
-      rows(collection).filter((r) => match(r, filters)),
+    all: vi.fn((ref: Ref, filters?: Filter[]) =>
+      Promise.resolve(rows(ref.collection).filter((r) => match(r, filters))),
     ),
-    find: vi.fn(
-      async ({ collection }: { collection: string }, id: string) =>
-        rows(collection).find((r) => r.id === id) ?? null,
+    find: vi.fn((ref: Ref, id: string) =>
+      Promise.resolve(rows(ref.collection).find((r) => r.id === id) ?? null),
     ),
-    insert: vi.fn(async ({ collection }: { collection: string }, row: Row) => {
-      rows(collection).push(row);
-      return row;
+    insert: vi.fn((ref: Ref, row: Row) => {
+      rows(ref.collection).push(row);
+      return Promise.resolve(row);
     }),
-    replace: vi.fn(async ({ collection }: { collection: string }, row: Row) => {
-      const list = rows(collection);
+    replace: vi.fn((ref: Ref, row: Row) => {
+      const list = rows(ref.collection);
       list.splice(
         list.findIndex((r) => r.id === row.id),
         1,
         row,
       );
-      return row;
+      return Promise.resolve(row);
     }),
   };
 }
@@ -58,15 +58,15 @@ function setup(methods: unknown[]) {
       { id: 'u-s', name: 'Rafi', role: 'student', planCode: 'free' },
       { id: 'u-a', name: 'Admin', role: 'super_admin' },
     ],
-    plans: [pro as unknown as Row],
+    plans: [pro],
   });
-  const notifications = { push: vi.fn(async () => undefined) };
-  const documents = { find: vi.fn(async () => ({ id: 'payment', methods })) };
+  const notifications = { push: vi.fn(() => Promise.resolve()) };
+  const documents = { find: vi.fn(() => Promise.resolve({ id: 'payment', methods })) };
   const svc = new BillingService(
     store as never,
     {} as never,
     notifications as never,
-    { record: vi.fn(async () => undefined) } as never,
+    { record: vi.fn(() => Promise.resolve()) } as never,
     documents as never,
     { payment: { provider: 'manual' } } as never,
   );
