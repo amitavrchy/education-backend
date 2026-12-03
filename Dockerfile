@@ -27,12 +27,14 @@ CMD ["npx", "prisma", "migrate", "deploy"]
 FROM node:24-alpine AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
-RUN addgroup -S app && adduser -S app -G app && mkdir -p /app/storage && chown app:app /app/storage
-COPY --from=build --chown=app:app /app/node_modules ./node_modules
-COPY --from=build --chown=app:app /app/dist ./dist
-COPY --from=build --chown=app:app /app/package.json ./package.json
-COPY --from=build --chown=app:app /app/prisma ./prisma
-USER app
+# openssl: Prisma's schema engine (migrate deploy). User "node" (uid 1000) owns the storage volume on the server.
+RUN apk add --no-cache openssl && mkdir -p /app/storage && chown node:node /app/storage
+COPY --from=build --chown=node:node /app/node_modules ./node_modules
+COPY --from=build --chown=node:node /app/dist ./dist
+COPY --from=build --chown=node:node /app/package.json /app/prisma.config.ts ./
+COPY --from=build --chown=node:node /app/prisma ./prisma
+USER node
 EXPOSE 4000
-# Migrations run as a separate release step (the "migrate" target), not at boot.
-CMD ["node", "dist/main.js"]
+# Pending migrations are applied on start (prisma is a production dependency), then the API starts.
+# An empty database is seeded by the app itself (SEED_ON_EMPTY).
+CMD ["sh", "-c", "node node_modules/prisma/build/index.js migrate deploy && exec node dist/main.js"]

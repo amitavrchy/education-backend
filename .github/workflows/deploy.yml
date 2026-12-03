@@ -1,13 +1,19 @@
 name: deploy
 
+# CI/CD for the API on AWS EC2 (eu-north-1, /opt/shikkhaai, stack files in deploy/aws):
+#   pull request  → typecheck, lint, test, build
+#   push to main  → the same, then image ghcr.io/amitavrchy/education-backend:<sha>, then deploy
+#   manual run    → deploy any branch
+# Repository secrets: EC2_HOST, EC2_USER, EC2_SSH_KEY, EC2_KNOWN_HOSTS (same in education-frontend and education-ai).
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 concurrency:
-  group: deploy-production
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('ci-{0}', github.ref) || 'deploy-production' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -38,6 +44,7 @@ jobs:
 
   image:
     name: build & push image
+    if: github.event_name != 'pull_request'
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -52,8 +59,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: API image
-        uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v6
         with:
           context: .
           target: runtime
@@ -67,59 +73,42 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Migration image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          target: migrate
-          push: true
-          tags: |
-            ${{ env.IMAGE }}:migrate-${{ github.sha }}
-            ${{ env.IMAGE }}:migrate-latest
-          labels: |
-            com.shikkhaai.image=migrate
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
 
   deploy:
-    name: deploy to VPS
+    name: deploy to AWS EC2
     needs: image
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
       name: production
-      url: http://178.105.160.150:8080/
+      url: https://16-192-185-86.sslip.io
     permissions:
       contents: read
       packages: read
+    env:
+      TARGET: ${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }}
     steps:
       - uses: actions/checkout@v4
       - name: Set up SSH
         env:
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_KNOWN_HOSTS: ${{ secrets.EC2_KNOWN_HOSTS }}
         run: |
           install -m 700 -d ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$EC2_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host ec2\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/deploy_key\n  IdentitiesOnly yes\n' \
+            "${{ secrets.EC2_HOST }}" "${{ secrets.EC2_USER }}" > ~/.ssh/config
       - name: Upload stack files
-        env:
-          TARGET: ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}
         run: |
-          scp -i ~/.ssh/deploy_key -o IdentitiesOnly=yes docker-compose.prod.yml "$TARGET:/opt/shikkhaai/docker-compose.prod.yml"
-          scp -i ~/.ssh/deploy_key -o IdentitiesOnly=yes deploy/nginx.conf deploy/deploy.sh deploy/deploy-service.sh "$TARGET:/opt/shikkhaai/deploy/"
-          scp -i ~/.ssh/deploy_key -o IdentitiesOnly=yes docker/postgres/init/01-extensions.sql "$TARGET:/opt/shikkhaai/docker/postgres/init/"
+          ssh ec2 'mkdir -p /opt/shikkhaai/deploy'
+          scp deploy/aws/docker-compose.yml deploy/aws/Caddyfile ec2:/opt/shikkhaai/
+          scp deploy/aws/deploy.sh ec2:/opt/shikkhaai/deploy/deploy.sh
       - name: Release
         env:
-          TARGET: ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          printf '%s\n' "$GHCR_TOKEN" | ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes "$TARGET" \
-            "bash /opt/shikkhaai/deploy/deploy.sh '${{ github.sha }}' '${{ github.actor }}'"
+        run: printf '%s\n' "$GHCR_TOKEN" | ssh ec2 "bash /opt/shikkhaai/deploy/deploy.sh api '${{ github.sha }}' '${{ github.actor }}'"
       - name: Smoke test
-        run: curl -fsS -m 15 --retry 5 --retry-delay 3 "http://${{ secrets.VPS_HOST }}:8080/api/v1/health/ready"
+        run: curl -fsS -m 15 --retry 5 --retry-delay 5 --retry-all-errors "http://${{ secrets.EC2_HOST }}/api/v1/health"
       - if: always()
         run: rm -f ~/.ssh/deploy_key

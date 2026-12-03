@@ -500,7 +500,7 @@ export class IngestionService {
     const passages = await this.bookPassages(job.bookId);
     const vectors = await this.knowledge.vectors();
     const missing = passages.filter((p) => !vectors.has(p.id));
-    let n = 0;
+    let n: number;
     try {
       n = await this.knowledge.embedPassages(missing, async (done) => {
         job.logs = job.logs.filter((l) => !l.message.startsWith('Embedding '));

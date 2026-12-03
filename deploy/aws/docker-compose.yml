@@ -1,0 +1,109 @@
+# ShikkhaAI on AWS EC2 (/opt/shikkhaai): web (Next.js) + api (NestJS) + ai (FastAPI/Gemini) + Postgres + Redis behind Caddy.
+# The app images come from GHCR and are built by GitHub Actions in each repo. deploy.sh writes the image
+# tag of each service to /opt/shikkhaai/.env (API_IMAGE, WEB_IMAGE, AI_IMAGE), which Compose reads.
+# Env files: ./env/api.env, ./env/ai.env, ./env/db.env (chmod 600, never committed).
+# Source of truth: education-backend/deploy/aws (uploaded by the backend deploy workflow).
+name: shikkhaai
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [web, api]
+    networks: [edge]
+    logging: *logging
+
+  web:
+    image: ${WEB_IMAGE:-ghcr.io/amitavrchy/education-frontend:latest}
+    restart: unless-stopped
+    init: true
+    networks: [edge]
+    mem_limit: 512m
+    logging: *logging
+
+  api:
+    image: ${API_IMAGE:-ghcr.io/amitavrchy/education-backend:latest}
+    restart: unless-stopped
+    init: true
+    env_file: ./env/api.env
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      STORAGE_LOCAL_PATH: /app/storage
+      AI_SERVICE_URL: http://ai:8100
+      REDIS_HOST: redis
+    volumes:
+      - storage_data:/app/storage
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      ai: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    networks: [edge, internal]
+    mem_limit: 768m
+    logging: *logging
+
+  ai:
+    image: ${AI_IMAGE:-ghcr.io/amitavrchy/education-ai:latest}
+    restart: unless-stopped
+    init: true
+    env_file: ./env/ai.env
+    environment:
+      AI_PORT: "8100"
+    networks: [edge, internal]
+    mem_limit: 384m
+    logging: *logging
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    env_file: ./env/db.env
+    environment: { TZ: Asia/Dhaka }
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [internal]
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    env_file: ./env/db.env
+    command: ["sh", "-c", "exec redis-server --appendonly yes --maxmemory-policy noeviction --requirepass \"$$REDIS_PASSWORD\""]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [internal]
+    logging: *logging
+
+networks:
+  edge:
+  internal:
+    internal: true
+
+volumes:
+  postgres_data:
+  redis_data:
+  storage_data:
+  caddy_data:
+  caddy_config:

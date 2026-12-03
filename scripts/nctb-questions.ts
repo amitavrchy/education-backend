@@ -116,7 +116,7 @@ try {
   mkdirSync('storage/nctb', { recursive: true });
   const progress: { done: number[]; saved: number; skipped: number } =
     existsSync(progressFile) && !args.includes('--redo')
-      ? JSON.parse(readFileSync(progressFile, 'utf8'))
+      ? (JSON.parse(readFileSync(progressFile, 'utf8')) as typeof progress)
       : { done: [], saved: 0, skipped: 0 };
   const save = () => writeFileSync(progressFile, JSON.stringify(progress, null, 2));
 
