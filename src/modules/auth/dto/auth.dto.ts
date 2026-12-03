@@ -10,7 +10,7 @@ import {
 import { USER_ROLES, type UserRole } from '../../../contracts/user.js';
 
 export class LoginDto {
-  /** Email address or Bangladeshi mobile number (01XXXXXXXXX). */
+  /** Email address (a phone number still works for password sign-in of older accounts). */
   @IsString()
   @MaxLength(254)
   identifier: string;
@@ -47,11 +47,18 @@ export class RegisterDto {
   @MaxLength(254)
   identifier: string;
 
-  @IsIn(['email', 'phone'])
-  channel: 'email' | 'phone';
+  /** Sign-up is by email only (phone/SMS sign-up was removed). Kept for older clients. */
+  @IsOptional()
+  @IsIn(['email'], { message: 'PHONE_SIGNUP_DISABLED' })
+  channel?: 'email';
 
   @IsIn(SELF_REGISTRATION_ROLES)
   role: (typeof SELF_REGISTRATION_ROLES)[number];
+
+  /** Sent by the web sign-up form (any age signs up alone); accepted, not required. */
+  @IsOptional()
+  @IsBoolean()
+  under18?: boolean;
 
   /** Optional: OTP-only accounts can set a password later via reset. */
   @IsOptional()

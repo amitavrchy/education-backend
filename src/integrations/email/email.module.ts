@@ -1,4 +1,5 @@
 import { Global, Injectable, Logger, Module } from '@nestjs/common';
+import { createTransport, type Transporter } from 'nodemailer';
 import { integrationsConfig, type IntegrationsConfig } from '../../config/index.js';
 
 export const EMAIL_PROVIDER = Symbol('EMAIL_PROVIDER');
@@ -60,10 +61,48 @@ class ResendEmailProvider implements EmailProvider {
   }
 }
 
+/** Any SMTP server, e.g. Gmail with an app password (EMAIL_PROVIDER=smtp, SMTP_HOST/PORT/USER/PASS). */
+class SmtpEmailProvider implements EmailProvider {
+  readonly name = 'smtp';
+  private readonly logger = new Logger('Email');
+  private readonly transport: Transporter;
+
+  constructor(
+    smtp: IntegrationsConfig['email']['smtp'],
+    private readonly from: string,
+  ) {
+    this.transport = createTransport({
+      host: smtp.host,
+      port: smtp.port,
+      secure: smtp.secure,
+      auth: smtp.user ? { user: smtp.user, pass: smtp.pass } : undefined,
+      connectionTimeout: 15_000,
+      greetingTimeout: 15_000,
+      socketTimeout: 20_000,
+    });
+  }
+
+  async send(message: EmailMessage): Promise<void> {
+    try {
+      await this.transport.sendMail({
+        from: this.from,
+        to: message.to,
+        subject: message.subject,
+        html: message.html,
+        text: message.text,
+      });
+    } catch (error) {
+      this.logger.error({ err: (error as Error).message }, 'SMTP rejected the email');
+      throw new Error('EMAIL_SEND_FAILED (smtp)', { cause: error });
+    }
+  }
+}
+
+/** EMAIL_PROVIDER=none: nothing can be sent, so callers see the failure (codes are only emailed). */
 class NoopEmailProvider implements EmailProvider {
   readonly name = 'none';
   send(): Promise<void> {
-    return Promise.resolve();
+    return Promise.reject(new Error('EMAIL_NOT_CONFIGURED'));
   }
 }
 
@@ -75,6 +114,8 @@ class NoopEmailProvider implements EmailProvider {
       provide: EMAIL_PROVIDER,
       inject: [integrationsConfig.KEY, ConsoleEmailProvider],
       useFactory: (config: IntegrationsConfig, consoleProvider: ConsoleEmailProvider) => {
+        if (config.email.provider === 'smtp')
+          return new SmtpEmailProvider(config.email.smtp, config.email.from);
         if (config.email.provider === 'resend')
           return new ResendEmailProvider(config.email.resendApiKey ?? '', config.email.from);
         return config.email.provider === 'console' ? consoleProvider : new NoopEmailProvider();

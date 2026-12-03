@@ -102,13 +102,19 @@ export class GuardianService {
         };
     await this.store.upsert(LINKS, link as GuardianLink & Entity, LINK_OPTS);
     const me = await this.store.find<UserAccount & Entity>(USERS, guardian.id);
-    const target = me?.phone || me?.email;
+    // Codes are only emailed (no SMS gateway).
+    const target = me?.email && !me.email.endsWith('@phone.local') ? me.email : undefined;
     if (!target) invalid('CONTACT_REQUIRED');
-    const pending = await this.auth.sendOtp('guardian_link', target, {
-      linkId: link.id,
-      guardianId: guardian.id,
-    });
-    return { link, pending };
+    const pending = await this.auth.sendOtp(
+      'guardian_link',
+      target,
+      { linkId: link.id, guardianId: guardian.id },
+      false,
+      this.auth.emailVerificationOptional,
+    );
+    if (pending) return { link, pending };
+    // AUTH_EMAIL_VERIFICATION=optional and no mail could be sent: link right away.
+    return { link: await this.activateLink(link as GuardianLink & Entity), pending: null };
   }
 
   async confirmLink(
@@ -121,6 +127,10 @@ export class GuardianService {
     if (payload.linkId !== linkId || payload.guardianId !== guardian.id) invalid('OTP_INVALID');
     const link =
       (await this.store.find<GuardianLink & Entity>(LINKS, linkId)) ?? notFound('GuardianLink');
+    return this.activateLink(link);
+  }
+
+  private async activateLink(link: GuardianLink & Entity) {
     const active = { ...link, status: 'active' as const, linkedAt: nowIso() };
     await this.store.replace(LINKS, active, LINK_OPTS);
     await this.syncAccountLinks(link.guardianId, link.studentId, true);

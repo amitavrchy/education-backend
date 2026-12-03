@@ -41,7 +41,7 @@ export class AuthController {
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post('otp/request')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Send a login code to a phone/email → PendingOtp' })
+  @ApiOperation({ summary: 'Email a login code → PendingOtp' })
   requestOtp(@Body() dto: OtpRequestDto) {
     return this.auth.requestLoginOtp(dto.identifier, dto.remember);
   }
@@ -50,9 +50,12 @@ export class AuthController {
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post('register')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Start registration (student/guardian); verify with otp/verify' })
-  register(@Body() dto: RegisterDto) {
-    return this.auth.register(dto);
+  @ApiOperation({
+    summary:
+      'Email sign-up (student/guardian) → PendingOtp, verify with otp/verify; or { session } when email verification is optional and no mail could be sent',
+  })
+  register(@Body() dto: RegisterDto, @ClientContext() client: SessionContext) {
+    return this.auth.register(dto, client);
   }
 
   @Public()
